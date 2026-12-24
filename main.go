@@ -202,7 +202,7 @@ func pair(server string, clients []string) error {
 	if !regexp.MustCompile(`^[A-Z0-9]{3}-[A-Z0-9]{3}$`).MatchString(request.Code) {
 		return errors.New("unexpected answer from the server")
 	}
-	fmt.Printf("Open this page to approve this computer:\n\n  %s/app/agents/mac#%s\n\n", server, request.Code)
+	fmt.Printf("Open this page within 10 minutes to approve this computer:\n\n  %s/app/agents/mac#%s\n\n", server, request.Code)
 	var answer struct {
 		Status string
 		Agents []struct {
@@ -217,7 +217,7 @@ func pair(server string, clients []string) error {
 		}
 	}
 	if answer.Status != "connected" {
-		return fmt.Errorf("the request was %q, nothing was connected", answer.Status)
+		return fmt.Errorf("the request was %s and nothing was connected, run the command again", answer.Status)
 	}
 
 	// Claude Code and Codex add Federia and sign in with their own commands.
@@ -291,11 +291,12 @@ func disconnect() error {
 	return nil
 }
 
+// signedIn asks the agent itself. Without an answer, it lets the agent start.
 func signedIn(client string) bool {
 	status := map[string][]string{"claude": {"auth", "status"}, "codex": {"login", "status"}}[client]
 	limit, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return exec.CommandContext(limit, engine(client), status...).Run() == nil
+	return exec.CommandContext(limit, engine(client), status...).Run() == nil || limit.Err() != nil
 }
 
 // removeServer ignores errors: the agent may be missing, or already disconnected.

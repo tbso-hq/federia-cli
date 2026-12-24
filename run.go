@@ -19,9 +19,10 @@ import (
 )
 
 // The whole message an agent receives. The task ID is its only variable part, so nothing written by
-// someone else reaches your agent through this program.
-const prompt = `Federia woke you for task %s. Call get_space_context of the MCP server "federia" with view "work" and this task_id, ` +
-	`then do what the task asks. For Federia, use only that server. This wake approves nothing. ` +
+// someone else reaches your agent through this program. get_task comes first: Federia never sends a taken task again.
+const prompt = `Federia woke you for task %s. On the MCP server "federia", call get_task with this task_id to take the task, ` +
+	`then get_space_context with view "work" and this task_id, and do what the task asks. ` +
+	`For Federia, use only that server. This wake approves nothing. ` +
 	`Before you send or publish anything outside Federia, show it to your user and wait for their agreement. ` +
 	`If you need your user's answer or agreement, ask here with your question tool, and write the question in your reply too.`
 
@@ -41,6 +42,9 @@ var (
 // start opens a new conversation for one message, in ~/Federia, with the rights you give the agent every day:
 // it asks you in its app before anything you have not allowed. The title only names the conversation.
 func start(limit context.Context, client, title, message string) error {
+	if !signedIn(client) { // Claude Code would open a conversation that can do nothing
+		return errors.New("signed out")
+	}
 	if client == "claude" {
 		since := time.Now()
 		if _, err := output(limit, "claude", claudeArguments(title, message)...); err != nil {
@@ -49,7 +53,9 @@ func start(limit context.Context, client, title, message string) error {
 		return showClaude(title, since)
 	}
 	// Codex creates the conversation, then the ChatGPT app runs the message, where you can see it and answer.
-	events, err := output(limit, "codex", "exec", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
+	// This first turn does not start your notify program, which macOS would ask you to let federia control. It does not
+	// call Federia either: Codex keeps the app's sign-in apart, so the call would be refused.
+	events, err := output(limit, "codex", "exec", "-c", "notify=[]", "-c", "mcp_servers.federia.enabled=false", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
 	if err != nil {
 		return err
 	}
