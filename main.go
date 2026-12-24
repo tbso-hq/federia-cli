@@ -180,13 +180,22 @@ func disconnect() error {
 	for _, args := range [][]string{{"claude", "mcp", "remove", "--scope", "user", "federia"}, {"codex", "mcp", "remove", "federia"}} {
 		_ = exec.Command(args[0], args[1:]...).Run() // not installed, or already removed
 	}
-	if err := os.Remove(folder("config.json")); err != nil && !os.IsNotExist(err) { // the tokens
+	if err := forget(); err != nil {
 		return err
 	}
-	time.Sleep(3 * time.Second) // a running `federia run` sees this and ends
-	_ = os.RemoveAll(folder())
 	fmt.Println("Disconnected. To also remove these agents from your account, open Agents in Federia.")
 	return nil
+}
+
+// forget deletes ~/.federia. A running `federia run` ends once config.json is gone.
+func forget() (err error) {
+	for range 20 { // Windows refuses while that process still has a file open
+		if err = os.RemoveAll(folder()); err == nil {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return err
 }
 
 func interactive(name string, args ...string) error {

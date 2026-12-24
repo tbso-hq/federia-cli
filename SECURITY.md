@@ -12,7 +12,7 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 | The server cannot choose what your agent is told | `prompt` in `run.go`: the task ID is its only variable part, and must be a UUID |
 | Nothing from the server reaches a command line unchecked | The conversation ID must be a UUID, and the MCP address must be on the server you chose |
 | Woken agents have limited rights | `agentCommand` in `run.go` |
-| No content leaves the computer | The third to last argument of each `call(` is everything that is sent |
+| No content leaves the computer | `grep -n "call(" *.go`: the seven requests, with everything they send |
 | No administrator rights | `autostart.go` writes for the current user only |
 
 ## What the token can do

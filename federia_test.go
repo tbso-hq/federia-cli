@@ -267,7 +267,7 @@ func TestRunWaitsForTasksAndEndsOnDisconnect(t *testing.T) {
 			t.Fatalf("no task was started:\n%s\n%s", server.all(), started(bin))
 		}
 	}
-	if err := os.Remove(folder("config.json")); err != nil {
+	if err := forget(); err != nil {
 		t.Fatal(err)
 	}
 	select {

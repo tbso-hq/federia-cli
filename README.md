@@ -18,7 +18,7 @@ irm https://github.com/tbso-hq/federia-cli/releases/latest/download/install.ps1 
 & "$env:LOCALAPPDATA\Federia\federia.exe" connect
 ```
 
-You need Claude Code 2.1.200 or later, or Codex 0.180 or later, as the `claude` or `codex` command. To update, run the first line again.
+You need the `claude` command (Claude Code 2.1.257 or later) or the `codex` command (0.180 or later). The desktop apps alone are not enough. To update, run the first line again.
 
 | Command | What it does |
 | --- | --- |
@@ -33,7 +33,7 @@ The program starts one new conversation, `claude --print` or `codex exec`, in an
 A woken agent has fewer rights than when you use it yourself:
 
 - **Claude Code** may use Federia and what you already allow in your own settings. Everything else that would ask you is refused.
-- **Codex** may use Federia and read files. Its sandbox blocks writing and the network for the commands it runs.
+- **Codex** may use Federia and read files. Its sandbox stops the commands it runs from writing files or using the network.
 
 It uses your own Claude or OpenAI plan, like any conversation.
 
