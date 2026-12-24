@@ -1,0 +1,2 @@
+# The same source on Windows, so the same bytes when built.
+* text=auto eol=lf
