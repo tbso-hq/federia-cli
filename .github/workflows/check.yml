@@ -31,7 +31,7 @@ jobs:
       - run: go vet .
       - run: go test -race .
       # The rest does what a user does: install a build with the real script, connect, wake an agent, disconnect.
-      - run: ./build.sh v0.0.0
+      - run: ./build.sh v0.0.0 && cat dist/SHA256SUMS # the same on the three systems
       - name: Install
         run: |
           python3 -m http.server --directory dist --bind 127.0.0.1 8000 &

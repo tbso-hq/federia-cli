@@ -4,6 +4,7 @@ set -eu
 version=$1
 rm -rf dist
 mkdir dist
+export GOTOOLCHAIN="go$(sed -n 's/^go //p' go.mod)" # exactly this version, downloaded by Go if needed
 for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/arm64 windows/amd64; do
   system=${target%/*} arch=${target#*/} extension=
   [ "$system" = windows ] && extension=.exe

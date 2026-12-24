@@ -24,13 +24,14 @@ const prompt = `Federia woke you for task %s. Use only the tools of the MCP serv
 
 // How each agent is started. The prompt goes to standard input, never on the command line.
 // Claude Code may use Federia and what you already allowed, and is refused the rest.
-// Codex may use Federia and read files, and its sandbox blocks writing.
+// Codex may use Federia and tools you connected that only read. It has no shell, no file access and no web search.
 func agentCommand(client, wake string) []string {
 	if client == "claude" {
 		return []string{"claude", "--print", "--session-id", wake, "--permission-mode", "dontAsk", "--allowedTools", "mcp__federia"}
 	}
 	return []string{"codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only",
-		"--config", `mcp_servers.federia.default_tools_approval_mode="approve"`, "-"}
+		"--disable", "shell_tool", "--disable", "view_image", "--web-search", "disabled",
+		"--config", "mcp_servers.federia.default_tools_approval_mode=approve", "-"}
 }
 
 var (
@@ -83,8 +84,10 @@ func (a agent) wait(server string, unchanged func() bool) {
 			pause = pollPause
 			continue
 		}
+		if pause < time.Minute { // then stay quiet, so that the log stays small
+			log.Printf("%s: %v", a.Client, err)
+		}
 		pause = min(2*pause, time.Minute)
-		log.Printf("%s: %v, next try in %s", a.Client, err, pause)
 	}
 }
 

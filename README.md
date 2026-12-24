@@ -33,7 +33,7 @@ The program starts one new conversation, `claude --print` or `codex exec`, in an
 A woken agent has fewer rights than when you use it yourself:
 
 - **Claude Code** may use Federia and what you already allow in your own settings. Everything else that would ask you is refused.
-- **Codex** may use Federia and read files. Its sandbox stops the commands it runs from writing files or using the network.
+- **Codex** may use Federia, and tools from your other MCP servers that declare they only read. It gets no shell, no access to your files and no web search.
 
 It uses your own Claude or OpenAI plan, like any conversation.
 

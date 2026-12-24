@@ -161,13 +161,13 @@ func TestATaskStartsClaudeWithTheFixedPrompt(t *testing.T) {
 	}
 }
 
-func TestATaskStartsCodexReadOnly(t *testing.T) {
+func TestATaskStartsCodexWithoutAccessToFiles(t *testing.T) {
 	tempHome(t)
 	bin, server := fakeAgents(t, "codex"), newServer(t)
 	if err := (agent{"codex", "secret"}).poll(server.URL); err != nil {
 		t.Fatal(err)
 	}
-	if got := started(bin); !strings.HasPrefix(got, "codex exec --skip-git-repo-check --sandbox read-only ") || !strings.HasSuffix(got, fmt.Sprintf(prompt, taskID)+"\n") {
+	if got := started(bin); !strings.HasPrefix(got, "codex exec --skip-git-repo-check --sandbox read-only --disable shell_tool --disable view_image --web-search disabled ") || !strings.HasSuffix(got, fmt.Sprintf(prompt, taskID)+"\n") {
 		t.Errorf("started %s", got)
 	}
 }

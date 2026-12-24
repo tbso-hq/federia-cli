@@ -12,7 +12,7 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 | The server cannot choose what your agent is told | `prompt` in `run.go`: the task ID is its only variable part, and must be a UUID |
 | Nothing from the server reaches a command line unchecked | The conversation ID must be a UUID, and the MCP address must be on the server you chose |
 | Woken agents have limited rights | `agentCommand` in `run.go` |
-| No content leaves the computer | `grep -n "call(" *.go`: the seven requests, with everything they send |
+| No content leaves the computer | `grep -n "call(" *.go`: the eight requests, with everything they send |
 | No administrator rights | `autostart.go` writes for the current user only |
 
 ## What the token can do
@@ -21,7 +21,7 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 
 ## The remaining risk
 
-Someone who can give your agent a task in Federia can make it read that task without you. Its text can try to mislead the agent, as any web page or email can. This is why a woken agent has limited rights. Only people in the spaces where you gave the agent access can do this.
+Someone who can give your agent a task in Federia can make it read that task without you. Its text can try to mislead the agent, as any web page or email can, for example to copy something it can read into Federia. This is why a woken agent cannot open your files or run commands, unless your own Claude Code settings already allow it. If they allow a lot, tighten them before you connect. Only people in the spaces where you gave the agent access can do this.
 
 ## Verify a download
 
@@ -31,7 +31,7 @@ Each release is built by [a public workflow](.github/workflows/release.yml), and
 gh attestation verify ~/.local/bin/federia --repo tbso-hq/federia-cli
 ```
 
-You can also build the same bytes yourself, with any Go version 1.21 or later:
+You can also build the same bytes yourself, with Go 1.21 or later, which fetches the exact version named in `go.mod`:
 
 ```sh
 git clone --branch v1.0.0 https://github.com/tbso-hq/federia-cli && cd federia-cli
