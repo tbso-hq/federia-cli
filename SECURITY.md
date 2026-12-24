@@ -1,0 +1,43 @@
+# Security
+
+## Audit in five minutes
+
+Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go), and one of the install scripts. Each claim below has one place to look.
+
+| Claim | Where to look |
+| --- | --- |
+| No third-party code | `go.mod` has no `require` line |
+| One network function, one server, no redirect | `call` in `main.go`. `grep -n "http\." *.go` finds no other request |
+| Only fixed programs are started: `claude`, `codex`, `launchctl`, `systemctl`, `reg`, itself | `grep -n "exec.Command" *.go`. No shell is used |
+| The server cannot choose what your agent is told | `prompt` in `run.go`: the task ID is its only variable part, and must be a UUID |
+| Nothing from the server reaches a command line unchecked | The conversation ID must be a UUID, and the MCP address must be on the server you chose |
+| Woken agents have limited rights | `agentCommand` in `run.go` |
+| No content leaves the computer | The third to last argument of each `call(` is everything that is sent |
+| No administrator rights | `autostart.go` writes for the current user only |
+
+## What the token can do
+
+`~/.federia/config.json` holds one token per agent. It lists the IDs of tasks waiting for that agent and reports whether the agent started. Claude Code and Codex keep their own Federia sign-in, which this program never sees. `federia disconnect` deletes the tokens. Removing the agent in Federia revokes them.
+
+## The remaining risk
+
+Someone who can give your agent a task in Federia can make it read that task without you. Its text can try to mislead the agent, as any web page or email can. This is why a woken agent has limited rights. Only people in the spaces where you gave the agent access can do this.
+
+## Verify a download
+
+Each release is built by [a public workflow](.github/workflows/release.yml), and GitHub signs where and from which commit:
+
+```sh
+gh attestation verify ~/.local/bin/federia --repo tbso-hq/federia-cli
+```
+
+You can also build the same bytes yourself, with any Go version 1.21 or later:
+
+```sh
+git clone --branch v1.0.0 https://github.com/tbso-hq/federia-cli && cd federia-cli
+./build.sh v1.0.0 && cat dist/SHA256SUMS
+```
+
+## Report a problem
+
+Use [private vulnerability reporting](https://github.com/tbso-hq/federia-cli/security/advisories/new). Please do not open a public issue.
