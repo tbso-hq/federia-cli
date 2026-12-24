@@ -49,7 +49,8 @@ func start(limit context.Context, client, title, message string) error {
 		return showClaude(title, since)
 	}
 	// Codex creates the conversation, then the ChatGPT app runs the message, where you can see it and answer.
-	events, err := output(limit, "codex", "exec", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
+	// Your own notify program would start here in the name of federia, and macOS would ask you to let federia control it.
+	events, err := output(limit, "codex", "exec", "-c", "notify=[]", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
 	if err != nil {
 		return err
 	}

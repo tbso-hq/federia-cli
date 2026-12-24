@@ -216,7 +216,7 @@ func TestATaskStartsCodexInTheApp(t *testing.T) {
 	if err := (agent{"codex", "secret"}).poll(server.URL); err != nil {
 		t.Fatal(err)
 	}
-	want := "codex exec --skip-git-repo-check --json -- Federia - Design --team (rm) (reply OK)\n" +
+	want := "codex exec -c notify=[] --skip-git-repo-check --json -- Federia - Design --team (rm) (reply OK)\n" +
 		"codex queue --thread " + threadID + " --message " + message + "\n"
 	if got := started(bin); got != want {
 		t.Errorf("started\n%s\nwant\n%s", got, want)

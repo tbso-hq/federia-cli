@@ -202,7 +202,7 @@ func pair(server string, clients []string) error {
 	if !regexp.MustCompile(`^[A-Z0-9]{3}-[A-Z0-9]{3}$`).MatchString(request.Code) {
 		return errors.New("unexpected answer from the server")
 	}
-	fmt.Printf("Open this page to approve this computer:\n\n  %s/app/agents/mac#%s\n\n", server, request.Code)
+	fmt.Printf("Open this page within 10 minutes to approve this computer:\n\n  %s/app/agents/mac#%s\n\n", server, request.Code)
 	var answer struct {
 		Status string
 		Agents []struct {
@@ -217,7 +217,7 @@ func pair(server string, clients []string) error {
 		}
 	}
 	if answer.Status != "connected" {
-		return fmt.Errorf("the request was %q, nothing was connected", answer.Status)
+		return fmt.Errorf("the request was %s and nothing was connected, run the command again", answer.Status)
 	}
 
 	// Claude Code and Codex add Federia and sign in with their own commands.
