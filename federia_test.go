@@ -29,7 +29,7 @@ const (
 func TestMain(m *testing.M) {
 	name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
 	if name != "claude" && name != "codex" {
-		pollPause, startLimit, showLimit = 10*time.Millisecond, 5*time.Second, 100*time.Millisecond
+		pollPause, startLimit, showLimit, patience = 10*time.Millisecond, 5*time.Second, 100*time.Millisecond, 50*time.Millisecond
 		engines = map[string][]string{"claude": {"claude"}, "codex": {"codex"}} // never the real apps
 		hasApp = func(string, string) bool { return true }
 		os.Exit(m.Run())
@@ -332,6 +332,27 @@ func TestARefusedAgentStopsAsking(t *testing.T) {
 	time.Sleep(50 * pollPause)
 	if n := requests.Load(); n != 1 {
 		t.Errorf("%d requests", n)
+	}
+}
+
+// Some networks cut a request that stays open. That is not a failure: the next one opens at once.
+func TestACutRequestIsOpenedAgain(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "deliveries") {
+			requests.Add(1)
+			time.Sleep(2 * patience)
+			w.WriteHeader(http.StatusGatewayTimeout)
+		}
+	}))
+	defer server.Close()
+	go (agent{"claude", "secret"}).wait(server.URL)
+	for end := time.Now().Add(20 * time.Second); requests.Load() < 10; time.Sleep(pollPause) {
+		if time.Now().After(end) {
+			t.Fatalf("%d requests: the pause grew", requests.Load())
+		}
 	}
 }
 

@@ -33,6 +33,7 @@ var (
 
 	pollPause  = 2 * time.Second
 	longPause  = 2 * time.Minute
+	patience   = 20 * time.Second
 	startLimit = 35 * time.Second // the server waits 60 s for the outcome of a wake
 	showLimit  = 15 * time.Second
 )
@@ -149,7 +150,7 @@ func run() error {
 func (a agent) wait(server string) {
 	ready := false
 	for pause := pollPause; ; time.Sleep(pause/2 + mathrand.N(pause)) {
-		err := error(nil)
+		began, err := time.Now(), error(nil)
 		if !ready {
 			err = a.ready(server)
 			ready = err == nil
@@ -157,7 +158,7 @@ func (a agent) wait(server string) {
 		if err == nil {
 			err = a.poll(server)
 		}
-		if err == nil {
+		if err == nil || time.Since(began) > patience { // some networks cut a quiet request: open the next one
 			pause = pollPause
 			continue
 		}
