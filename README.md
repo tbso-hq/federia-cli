@@ -18,12 +18,14 @@ irm https://github.com/tbso-hq/federia-cli/releases/latest/download/install.ps1 
 & "$env:LOCALAPPDATA\Federia\federia.exe" connect
 ```
 
-You need Claude Code, Codex, or both:
+You need Claude Code, Codex, or both. The app shows you the conversations, so that you can follow them and answer:
 
 | | What it takes |
 | --- | --- |
-| Claude Code | The `claude` command, signed in with your Claude account. On a Mac, the Claude app is enough. |
-| Codex | The ChatGPT app. On Windows and Linux, also the `codex` command. |
+| Claude Code | The [Claude app](https://code.claude.com/docs/en/desktop-quickstart). On Windows and Linux, also the [`claude` command](https://code.claude.com/docs/en/setup). |
+| Codex | The [ChatGPT app](https://learn.chatgpt.com/docs/app). On Windows and Linux, also the [`codex` command](https://learn.chatgpt.com/docs/codex/cli). |
+
+If one is missing, `connect` tells you what to install and which command to run afterwards. It installs nothing itself. To connect a single agent, use `federia connect claude` or `federia connect codex`.
 
 To update, run the first line again.
 
@@ -43,23 +45,26 @@ Only people in the spaces where you gave the agent access can send it a task. If
 
 The program opens one new conversation, in the folder `~/Federia`, with [one fixed message](run.go) that contains the task's ID. The agent reads the task from Federia with its own connection and answers there.
 
-- **Claude Code** runs in the background with [Remote Control](https://code.claude.com/docs/en/remote-control), so the conversation and its cards show in your Claude app, on this computer and on your phone. If your plan or organization does not allow Remote Control, open the conversation with `claude agents`.
+- **Claude Code** runs in the background, and the conversation opens in your Claude app, in front, with its cards. This goes through [Remote Control](https://code.claude.com/docs/en/remote-control), the only way for the app to show a conversation that another program started, so you can also answer from your phone. If your plan or organization does not allow Remote Control, open the conversation with `claude agents`.
 - **Codex** runs the conversation in the ChatGPT app.
 
 It uses your own Claude or OpenAI plan, like any conversation.
 
 ## What it sends, and to whom
 
-It talks to one address, the Federia server you connected, and to nothing else. There is no analytics, no crash report and no automatic update.
+It talks to one address, the Federia server you connected, and to nothing else. There is no analytics and no automatic update.
 
 | Sent | When |
 | --- | --- |
-| Computer name, and which of `claude` and `codex` are installed | Once, when you connect |
+| Computer name, and which agents to connect | Once, when you connect |
+| Versions of this program and of the agent, and the system, such as `darwin/arm64` | When it starts, and after a failure |
 | "Any task?" with a token | Every few seconds |
-| "Received", then "started" or "did not start" | For each task |
-| CLI version, in the `User-Agent` header | With each request |
+| "Received", then "started", "started but not shown" or a reason from the list below | For each task |
+| "Disconnected" | When you run `federia disconnect` |
 
-This program never sends prompts, answers, file names, paths or error messages. Your agents talk to Anthropic, OpenAI and Federia as they always do. Errors stay in `~/.federia/run.log`.
+When an agent does not start, Federia receives one of these words, to tell you what to do: `not_installed`, `signed_out`, `app_failed`, `timed_out`, `open_failed`. That is the whole list.
+
+This program never sends prompts, answers, file names, paths or error messages. The details of an error stay in `~/.federia/run.log`, and you decide whether to share them. Your agents talk to Anthropic, OpenAI and Federia as they always do.
 
 ## What it changes on your computer
 

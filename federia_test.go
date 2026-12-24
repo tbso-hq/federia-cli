@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,8 +28,9 @@ const (
 func TestMain(m *testing.M) {
 	name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
 	if name != "claude" && name != "codex" {
-		pollPause, startLimit = 10*time.Millisecond, 5*time.Second
+		pollPause, startLimit, showLimit = 10*time.Millisecond, 5*time.Second, 100*time.Millisecond
 		engines = map[string][]string{"claude": {"claude"}, "codex": {"codex"}} // never the real apps
+		hasApp = func(string, string) bool { return true }
 		os.Exit(m.Run())
 	}
 	folder := filepath.Dir(os.Args[0])
@@ -35,13 +38,17 @@ func TestMain(m *testing.M) {
 		folder = filepath.Dir(self)
 	}
 	line := name + " " + strings.Join(os.Args[1:], " ")
+	if os.Args[1] == "--version" {
+		fmt.Println(name + " 1.2.3 (test)")
+		os.Exit(0)
+	}
 	if name == "codex" && os.Args[1] == "exec" {
 		fmt.Printf(`{"type":"thread.started","thread_id":"%s"}`+"\n", threadID)
 	}
 	file, _ := os.OpenFile(filepath.Join(folder, "started.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	fmt.Fprintln(file, line)
 	file.Close()
-	if _, err := os.Stat(filepath.Join(folder, "broken")); err == nil {
+	if _, err := os.Stat(filepath.Join(folder, "broken")); err == nil && !strings.Contains(line, " status") {
 		fmt.Println("private detail about this computer")
 		os.Exit(1)
 	}
@@ -142,13 +149,30 @@ func tempHome(t *testing.T) {
 	}
 }
 
+// Claude Code writes one file per running session. Only the new one with this title is the right one.
+func claudeSession(t *testing.T, name, id string, startedAt time.Time) {
+	t.Helper()
+	text := fmt.Sprintf(`{"pid":1,"name":%q,"startedAt":%d,"bridgeSessionId":%q}`, name, startedAt.UnixMilli(), id)
+	if err := writeFile(filepath.Join(filepath.Dir(folder()), ".claude", "sessions", id[len(id)-3:]+".json"), text); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestATaskStartsClaudeWithTheFixedPrompt(t *testing.T) {
 	tempHome(t)
+	opened := fakeApp(t, "")
+	later := time.Now().Add(time.Minute)
+	claudeSession(t, "Federia - Design --team (rm)", "session_01Old", time.Now().Add(-time.Hour))
+	claudeSession(t, "Something else", "session_01Oth", later)
+	claudeSession(t, "Federia - Design --team (rm)", "session_01New", later)
 	bin, server := fakeAgents(t, "claude"), newServer(t)
 	if err := (agent{"claude", "secret"}).poll(server.URL); err != nil {
 		t.Fatal(err)
 	}
 	title := "Federia - Design --team (rm)"
+	if *opened != "claude://claude.ai/code/session_01New" || strings.Contains(server.all(), "not_shown") {
+		t.Errorf("opened %q, calls:\n%s", *opened, server.all())
+	}
 	want := "claude --bg --name " + title + " --remote-control " + title + " --allowedTools mcp__federia -- " + fmt.Sprintf(prompt, taskID) + "\n"
 	if got := started(bin); got != want {
 		t.Errorf("started\n%s\nwant\n%s", got, want)
@@ -195,6 +219,19 @@ func TestATaskStartsCodexInTheApp(t *testing.T) {
 	}
 }
 
+func TestAConversationThatCannotBeShownIsReported(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	server, opened := newServer(t), fakeApp(t, "")
+	claudeSession(t, "Federia - Design --team (rm)", "https://elsewhere.example", time.Now().Add(time.Minute))
+	if err := (agent{"claude", "secret"}).poll(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if calls := server.all(); !strings.Contains(calls, "PUT deliveries/7/dispatched") || !strings.Contains(calls, `"problem":"not_shown"`) || *opened != "" {
+		t.Errorf("opened %q, calls:\n%s", *opened, calls)
+	}
+}
+
 func TestAMessageTheAppNeverStartsIsReported(t *testing.T) {
 	tempHome(t)
 	server := newServer(t)
@@ -203,7 +240,7 @@ func TestAMessageTheAppNeverStartsIsReported(t *testing.T) {
 	if err := (agent{"codex", "secret"}).poll(server.URL); err != nil {
 		t.Fatal(err)
 	}
-	if calls := server.all(); !strings.Contains(calls, "open_failed") || strings.Contains(calls, "dispatched") {
+	if calls := server.all(); !strings.Contains(calls, "app_failed") || strings.Contains(calls, "dispatched") {
 		t.Errorf("calls:\n%s", calls)
 	}
 }
@@ -220,6 +257,60 @@ func TestAFailedStartIsReportedWithoutItsReason(t *testing.T) {
 	if calls := server.all(); !strings.Contains(calls, `PUT deliveries/7/failed`) || !strings.Contains(calls, `"reason":"open_failed"`) ||
 		strings.Contains(calls, "dispatched") || strings.Contains(calls, "private detail") {
 		t.Errorf("calls:\n%s", calls)
+	}
+}
+
+// Everything Federia learns about a failure: one word from a fixed list, and versions.
+func TestAFailureTellsAReasonAndVersionsOnly(t *testing.T) {
+	tempHome(t)
+	bin, server := fakeAgents(t, "claude"), newServer(t)
+	if err := os.WriteFile(filepath.Join(bin, "broken"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = (agent{"claude", "secret"}).poll(server.URL)
+	want := `POST ready Bearer secret {"agent":"1.2.3","cli":"` + version() + `","system":"` + runtime.GOOS + "/" + runtime.GOARCH + `"}`
+	if calls := strings.Split(server.all(), "\n"); calls[len(calls)-1] != want {
+		t.Errorf("last call %s\nwant %s", calls[len(calls)-1], want)
+	}
+	expired, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	for want, err := range map[string]error{"timed_out": expired.Err(), "app_failed": errApp, "open_failed": errors.New("other")} {
+		if got := reason("claude", fmt.Errorf("private: %w", err)); got != want {
+			t.Errorf("reason %s, want %s", got, want)
+		}
+	}
+	if got := reason("codex", errApp); got != "not_installed" {
+		t.Errorf("reason %s for a missing program", got)
+	}
+}
+
+func TestConnectSaysWhatToInstall(t *testing.T) {
+	tempHome(t)
+	bin := fakeAgents(t, "claude")
+	if err := connect("codex", "http://127.0.0.1:1"); err == nil || started(bin) != "" {
+		t.Errorf("error %v, started %s", err, started(bin))
+	}
+	if install := missing("codex"); !strings.HasPrefix(install, "the codex command: https://") {
+		t.Error(install)
+	}
+	if install := missing("claude"); install != "" {
+		t.Error(install)
+	}
+}
+
+func TestConnectingOneAgentKeepsTheOther(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude", "codex")
+	server := newServer(t)
+	for _, client := range []string{"claude", "codex", "codex"} {
+		server.calls = nil
+		if err := pair(server.URL, []string{client}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings, _ := load()
+	if len(settings.Agents) != 2 || settings.Agents[0].Client != "claude" || settings.Agents[1].Client != "codex" {
+		t.Errorf("agents: %v", settings.Agents)
 	}
 }
 
@@ -249,7 +340,7 @@ func TestATokenNeverFollowsARedirect(t *testing.T) {
 func TestConnectUsesTheAgentsOwnCommands(t *testing.T) {
 	tempHome(t)
 	bin, server := fakeAgents(t, "claude", "codex"), newServer(t)
-	if err := pair(server.URL); err != nil {
+	if err := pair(server.URL, []string{"claude", "codex"}); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.Join([]string{
@@ -276,7 +367,7 @@ func TestConnectRefusesAnAddressOnAnotherServer(t *testing.T) {
 	tempHome(t)
 	bin, server := fakeAgents(t, "claude", "codex"), newServer(t)
 	server.mcp = "https://elsewhere.example"
-	if err := pair(server.URL); err == nil {
+	if err := pair(server.URL, []string{"claude", "codex"}); err == nil {
 		t.Error("expected an error")
 	}
 	if got := started(bin); got != "" {
@@ -286,7 +377,7 @@ func TestConnectRefusesAnAddressOnAnotherServer(t *testing.T) {
 
 func TestConnectRefusesPlainHTTP(t *testing.T) {
 	for _, server := range []string{"http://federia.ai", "federia.ai", "file:///etc"} {
-		if err := pair(server); err == nil {
+		if err := pair(server, []string{"claude"}); err == nil {
 			t.Errorf("%s was accepted", server)
 		}
 	}
@@ -295,7 +386,7 @@ func TestConnectRefusesPlainHTTP(t *testing.T) {
 func TestRunWaitsForTasksAndEndsOnDisconnect(t *testing.T) {
 	tempHome(t)
 	bin, server := fakeAgents(t, "claude", "codex"), newServer(t)
-	if err := pair(server.URL); err != nil {
+	if err := pair(server.URL, []string{"claude", "codex"}); err != nil {
 		t.Fatal(err)
 	}
 	fakeApp(t, fmt.Sprintf(prompt, taskID))
@@ -319,6 +410,22 @@ func TestRunWaitsForTasksAndEndsOnDisconnect(t *testing.T) {
 	}
 }
 
+// fakeInstalledApp makes this computer look like one with the Claude app.
+func fakeInstalledApp(t *testing.T, bin string) {
+	var err error
+	switch runtime.GOOS {
+	case "darwin":
+		err = os.MkdirAll("/Applications/Claude.app", 0o755)
+	case "windows":
+		_, err = execute("reg", "add", `HKCU\Software\Classes\claude`, "/f")
+	default:
+		err = os.WriteFile(filepath.Join(bin, "xdg-mime"), []byte("#!/bin/sh\necho claude.desktop\n"), 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Runs the built program as a user would, background service included. It changes the computer, so only CI runs it:
 // FEDERIA_E2E is the path of the program.
 func TestEndToEnd(t *testing.T) {
@@ -330,6 +437,7 @@ func TestEndToEnd(t *testing.T) {
 	bin, server := fakeAgents(t, "claude"), newServer(t)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 	server.deliveries = 0
+	fakeInstalledApp(t, bin)
 	command := func(args ...string) string {
 		out, err := execute(program, args...)
 		t.Logf("federia %s\n%s", strings.Join(args, " "), out)
@@ -351,6 +459,9 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 	command("disconnect")
+	if !strings.Contains(server.all(), "DELETE connection") {
+		t.Error("Federia was not told")
+	}
 	time.Sleep(5 * time.Second)
 	before := server.all()
 	time.Sleep(5 * time.Second)

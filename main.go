@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,9 +29,9 @@ const (
 	defaultServer = "https://federia.ai"
 	help          = `federia %s
 
-  federia connect [server]  Connect Claude Code and Codex to Federia, and start them when a task arrives
-  federia run               Wait for tasks in this terminal (connect already does it in the background)
-  federia disconnect        Undo everything connect did on this computer
+  federia connect [claude|codex]  Connect Claude Code, Codex or both to Federia, and start them when a task arrives
+  federia run                     Wait for tasks in this terminal (connect already does it in the background)
+  federia disconnect              Undo everything connect did on this computer
 `
 )
 
@@ -49,7 +52,10 @@ func main() {
 	var err error
 	switch args[0] {
 	case "connect":
-		err = connect(args[1])
+		if strings.Contains(args[1], "://") { // no agent named: connect them all
+			args = []string{"connect", "", args[1]}
+		}
+		err = connect(args[1], args[2])
 	case "run":
 		err = run()
 	case "start": // Windows only, see autostart.go
@@ -104,14 +110,67 @@ func engine(client string) string {
 	return ""
 }
 
-func connect(server string) error {
-	if err := pair(server); err != nil {
+// apps names the app that shows each agent's conversations, and where you get what is missing.
+var apps = map[string]struct{ name, agent, link, command string }{
+	"claude": {"Claude", "Claude Code", "https://code.claude.com/docs/en/desktop-quickstart", "https://code.claude.com/docs/en/setup"},
+	"codex":  {"ChatGPT", "Codex", "https://learn.chatgpt.com/docs/app", "https://learn.chatgpt.com/docs/codex/cli"},
+}
+
+// missing says what to install before this agent can be connected. You install it yourself.
+func missing(client string) string {
+	app := apps[client]
+	if !hasApp(client, app.name) {
+		return "the " + app.name + " app: " + app.link
+	}
+	if engine(client) == "" {
+		return "the " + client + " command: " + app.command
+	}
+	return ""
+}
+
+// hasApp looks for the app, or for the program that opens its claude:// or codex:// links.
+var hasApp = func(client, name string) bool {
+	var found []byte
+	switch runtime.GOOS {
+	case "darwin":
+		_, err := os.Stat("/Applications/" + name + ".app")
+		return err == nil
+	case "windows":
+		found, _ = exec.Command("reg", "query", `HKCR\`+client).Output()
+	default:
+		found, _ = exec.Command("xdg-mime", "query", "default", "x-scheme-handler/"+client).Output()
+	}
+	return len(bytes.TrimSpace(found)) > 0
+}
+
+func connect(name, server string) error {
+	clients := []string{}
+	for _, client := range []string{"claude", "codex"} {
+		if name != "" && name != client {
+			continue
+		}
+		if install := missing(client); install != "" {
+			fmt.Printf("%s is not ready on this computer. Install %s\nThen run: %s\n\n", apps[client].agent, install,
+				strings.TrimSpace(os.Args[0]+" connect "+client+" "+server))
+			continue
+		}
+		clients = append(clients, client)
+	}
+	if len(clients) == 0 {
+		return errors.New("nothing was connected")
+	}
+	if err := pair(server, clients); err != nil {
 		return err
 	}
-	if engine("claude") != "" {
+	if slices.Contains(clients, "claude") {
 		// While you are here: Claude Code asks you to trust ~/Federia, and you see where tasks will show up.
+		since := time.Now()
 		if err := interactive("claude", claudeArguments("Federia", "Tell your user in one sentence that Federia is connected, and stop.")...); err != nil {
 			return fmt.Errorf("Claude Code did not start a conversation (%w), run the command again", err)
+		}
+		if showClaude("Federia", since) != nil {
+			fmt.Println("Your Claude app cannot show this conversation: Remote Control may be off for your account or organization " +
+				"(https://code.claude.com/docs/en/remote-control). Until then, find woken conversations with: claude agents")
 		}
 	}
 	if err := enableAutostart(); err != nil {
@@ -123,7 +182,7 @@ func connect(server string) error {
 }
 
 // pair approves this computer in the browser, connects each agent and saves the config.
-func pair(server string) error {
+func pair(server string, clients []string) error {
 	if server == "" {
 		server = defaultServer
 	}
@@ -132,16 +191,6 @@ func pair(server string) error {
 		return errors.New("the server must be an https:// address")
 	}
 	server = origin.Scheme + "://" + origin.Host
-
-	clients := []string{}
-	for _, client := range []string{"claude", "codex"} {
-		if engine(client) != "" {
-			clients = append(clients, client)
-		}
-	}
-	if len(clients) == 0 {
-		return errors.New("install Claude Code (https://code.claude.com) or Codex (https://developers.openai.com/codex) first")
-	}
 
 	// You approve this computer in the browser, where you are signed in to Federia.
 	host, _ := os.Hostname()
@@ -176,6 +225,9 @@ func pair(server string) error {
 		return err
 	}
 	settings := config{Server: server, Path: os.Getenv("PATH")}
+	if before, _ := load(); before.Server == server { // keep the agent that you connected earlier
+		settings.Agents = slices.DeleteFunc(before.Agents, func(a agent) bool { return slices.Contains(clients, a.Client) })
+	}
 	address := regexp.MustCompile(`^` + regexp.QuoteMeta(server) + `/mcp/machine/[A-Za-z0-9_-]+$`)
 	for _, a := range answer.Agents {
 		if !address.MatchString(a.Address) {
@@ -183,7 +235,7 @@ func pair(server string) error {
 		}
 		switch a.Provider {
 		case "claude":
-			if exec.Command(engine("claude"), "auth", "status").Run() != nil {
+			if !signedIn("claude") {
 				_ = interactive("claude", "auth", "login")
 			}
 			removeServer("claude") // from an earlier connect
@@ -192,7 +244,7 @@ func pair(server string) error {
 				err = interactive("claude", "mcp", "login", "federia")
 			}
 		case "codex":
-			if exec.Command(engine("codex"), "login", "status").Run() != nil {
+			if !signedIn("codex") {
 				_ = interactive("codex", "login")
 			}
 			removeServer("codex")
@@ -214,8 +266,21 @@ func pair(server string) error {
 	return os.WriteFile(folder("config.json"), data, 0o600)
 }
 
+// load reads config.json, and returns its bytes to notice a later change.
+func load() (settings config, saved []byte) {
+	saved, _ = os.ReadFile(folder("config.json"))
+	_ = json.Unmarshal(saved, &settings)
+	return settings, saved
+}
+
 func disconnect() error {
 	disableAutostart()
+	settings, _ := load()
+	for _, a := range settings.Agents {
+		if err := call(settings.Server, a.Token, "DELETE", "connection", nil, nil); err != nil {
+			fmt.Printf("Federia could not be told that %s is disconnected: %v\n", apps[a.Client].agent, err)
+		}
+	}
 	removeServer("claude")
 	removeServer("codex")
 	_ = os.Remove(workFolder()) // only if it is empty
@@ -224,6 +289,13 @@ func disconnect() error {
 	}
 	fmt.Println("Disconnected. To also remove these agents from your account, open Agents in Federia.")
 	return nil
+}
+
+func signedIn(client string) bool {
+	status := map[string][]string{"claude": {"auth", "status"}, "codex": {"login", "status"}}[client]
+	limit, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(limit, engine(client), status...).Run() == nil
 }
 
 // removeServer ignores errors: the agent may be missing, or already disconnected.

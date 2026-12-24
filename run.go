@@ -28,18 +28,23 @@ const prompt = `Federia woke you for task %s. Call get_space_context of the MCP 
 var (
 	uuid    = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 	number  = regexp.MustCompile(`^[0-9]{1,18}$`)
+	link    = regexp.MustCompile(`^session_[A-Za-z0-9]+$`)
 	unusual = regexp.MustCompile(`[^\p{L}\p{N} .,'&()-]+`)
 
 	pollPause  = 2 * time.Second
-	startLimit = 50 * time.Second // the server waits 60 s for the outcome of a wake
+	startLimit = 35 * time.Second // the server waits 60 s for the outcome of a wake
+	showLimit  = 15 * time.Second
 )
 
 // start opens a new conversation for one message, in ~/Federia, with the rights you give the agent every day:
 // it asks you in its app before anything you have not allowed. The title only names the conversation.
 func start(limit context.Context, client, title, message string) error {
 	if client == "claude" {
-		_, err := output(limit, "claude", claudeArguments(title, message)...)
-		return err
+		since := time.Now()
+		if _, err := output(limit, "claude", claudeArguments(title, message)...); err != nil {
+			return err
+		}
+		return showClaude(title, since)
 	}
 	// Codex creates the conversation, then the ChatGPT app runs the message, where you can see it and answer.
 	events, err := output(limit, "codex", "exec", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
@@ -55,7 +60,7 @@ func start(limit context.Context, client, title, message string) error {
 		return err
 	}
 	if err := openLink("codex://threads/wake/" + id); err != nil {
-		return fmt.Errorf("the ChatGPT app did not open: %w", err)
+		return fmt.Errorf("%w: %w", errApp, err)
 	}
 	// Codex writes the message in the conversation's file once it starts.
 	file := filepath.Join(filepath.Dir(folder()), ".codex", "sessions", "*", "*", "*", "*"+id+".jsonl")
@@ -67,13 +72,35 @@ func start(limit context.Context, client, title, message string) error {
 		}
 		time.Sleep(pollPause / 4)
 	}
-	return errors.New("the ChatGPT app did not start the conversation")
+	return errApp
 }
 
-// claudeArguments starts Claude Code in the background, with Remote Control so that the conversation and its
-// questions show in your Claude app. Only the Federia tools are allowed in advance.
+// claudeArguments starts Claude Code in the background, with Remote Control: that is what lets your Claude app
+// show the conversation and its questions. Only the Federia tools are allowed in advance.
 func claudeArguments(title, message string) []string {
 	return []string{"--bg", "--name", title, "--remote-control", title, "--allowedTools", "mcp__federia", "--", message}
+}
+
+// showClaude opens the conversation in your Claude app. Claude Code writes its address in a file per running session.
+func showClaude(title string, since time.Time) error {
+	for end := time.Now().Add(showLimit); time.Now().Before(end); time.Sleep(pollPause / 4) {
+		files, _ := filepath.Glob(filepath.Join(filepath.Dir(folder()), ".claude", "sessions", "*.json"))
+		for _, file := range files {
+			var session struct {
+				Name            string
+				StartedAt       int64
+				BridgeSessionID string
+			}
+			text, _ := os.ReadFile(file)
+			_ = json.Unmarshal(text, &session)
+			if session.Name == title && session.StartedAt >= since.UnixMilli() && link.MatchString(session.BridgeSessionID) {
+				if openLink("claude://claude.ai/code/"+session.BridgeSessionID) == nil {
+					return nil
+				}
+			}
+		}
+	}
+	return errHidden
 }
 
 func output(limit context.Context, client string, args ...string) ([]byte, error) {
@@ -82,30 +109,26 @@ func output(limit context.Context, client string, args ...string) ([]byte, error
 	command.WaitDelay = time.Second
 	out, err := command.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("%w\n%s", err, out[max(0, len(out)-1000):])
+		return nil, fmt.Errorf("%w\n%s", cmp.Or(limit.Err(), err), out[max(0, len(out)-1000):])
 	}
 	return out, nil
 }
 
 // openLink gives a link to the app that handles it, without taking the focus on macOS.
-var openLink = func(link string) error {
+var openLink = func(address string) error {
 	switch runtime.GOOS {
 	case "darwin":
-		return exec.Command("open", "-g", link).Run()
+		return exec.Command("open", "-g", address).Run()
 	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", link).Run()
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", address).Run()
 	}
-	return exec.Command("xdg-open", link).Run()
+	return exec.Command("xdg-open", address).Run()
 }
 
 func run() error {
-	saved, err := os.ReadFile(folder("config.json"))
-	if err != nil {
+	settings, saved := load()
+	if len(settings.Agents) == 0 {
 		return errors.New("not connected yet, run: federia connect")
-	}
-	var settings config
-	if err := json.Unmarshal(saved, &settings); err != nil {
-		return err
 	}
 	os.Setenv("PATH", settings.Path)
 	log.Printf("federia %s waits for tasks from %s", version(), settings.Server)
@@ -129,7 +152,7 @@ func (a agent) wait(server string, unchanged func() bool) {
 	for pause := pollPause; unchanged(); time.Sleep(pause) {
 		err := error(nil)
 		if !ready {
-			err = call(server, a.Token, "POST", "ready", struct{}{}, nil)
+			err = a.ready(server)
 			ready = err == nil
 		}
 		if err == nil {
@@ -144,6 +167,16 @@ func (a agent) wait(server string, unchanged func() bool) {
 		}
 		pause = min(2*pause, time.Minute)
 	}
+}
+
+// ready tells Federia that this agent can be woken, with the versions that help to understand a failure.
+func (a agent) ready(server string) error {
+	limit, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	text, _ := output(limit, a.Client, "--version")
+	return call(server, a.Token, "POST", "ready", map[string]string{
+		"cli": version(), "system": runtime.GOOS + "/" + runtime.GOARCH, "agent": regexp.MustCompile(`\d+\.\d+\.\d+`).FindString(string(text)),
+	}, nil)
 }
 
 func (a agent) poll(server string) error {
@@ -184,11 +217,35 @@ func (a agent) wake(server, delivery, task string) error {
 	title := []rune(unusual.ReplaceAllString(cmp.Or(wake.Space, wake.Case), ""))
 	limit, cancel := context.WithTimeout(context.Background(), startLimit)
 	defer cancel()
-	if err := start(limit, a.Client, "Federia - "+string(title[:min(60, len(title))]), fmt.Sprintf(prompt, task)); err != nil {
-		// The reason stays in the local log. The server only learns that the agent did not start.
-		log.Printf("%s: did not start for task %s: %v", a.Client, task, err)
-		return call(server, a.Token, "PUT", delivery+"/failed", map[string]string{"request_id": id["request_id"], "reason": "open_failed"}, nil)
+	err := start(limit, a.Client, "Federia - "+string(title[:min(60, len(title))]), fmt.Sprintf(prompt, task))
+	if errors.Is(err, errHidden) { // it runs: tell Federia, which tells you where to find it
+		id["problem"] = "not_shown"
+	} else if err != nil {
+		// The details stay in the local log. The server learns one of the reasons below, and the versions.
+		id["reason"] = reason(a.Client, err)
+		log.Printf("%s: did not start for task %s: %s: %v", a.Client, task, id["reason"], err)
+		return errors.Join(call(server, a.Token, "PUT", delivery+"/failed", id, nil), a.ready(server))
 	}
-	log.Printf("%s: started for task %s", a.Client, task)
+	log.Printf("%s: started for task %s %s", a.Client, task, id["problem"])
 	return call(server, a.Token, "PUT", delivery+"/dispatched", id, nil)
+}
+
+var (
+	errApp    = errors.New("the app did not open the conversation")
+	errHidden = errors.New("the conversation runs, but the Claude app cannot show it")
+)
+
+// reason is all that Federia learns about a failure.
+func reason(client string, err error) string {
+	switch {
+	case missing(client) != "":
+		return "not_installed"
+	case errors.Is(err, errApp):
+		return "app_failed"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed_out"
+	case !signedIn(client):
+		return "signed_out"
+	}
+	return "open_failed"
 }

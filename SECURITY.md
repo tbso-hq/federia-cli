@@ -8,16 +8,16 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 | --- | --- |
 | No third-party code | `go.mod` has no `require` line |
 | One network function, one server, no redirect | `call` in `main.go`. `grep -n "http\." *.go` finds no other request |
-| Only fixed programs are started: `claude`, `codex`, `launchctl`, `systemctl`, `reg`, itself, and the system command that opens a `codex://` link | `grep -n "exec.Command" *.go`. No shell is used |
+| Only fixed programs are started: `claude`, `codex`, `launchctl`, `systemctl`, `reg`, `xdg-mime`, itself, and the system command that opens a `claude://` or `codex://` link | `grep -n "exec.Command" *.go`. No shell is used |
 | The server cannot choose what your agent is told | `prompt` in `run.go`: the task ID is its only variable part, and must be a UUID |
 | Nothing from the server reaches a command line unchecked | The MCP address must be on the server you chose. The name of the space, used as the conversation's title, keeps only letters, digits and simple punctuation: `unusual` in `run.go` |
 | Woken agents get no right you did not give them, except the Federia tools in Claude Code | `start` and `claudeArguments` in `run.go`: no option skips a permission |
-| No content leaves the computer | `grep -n "call(" *.go`: the eight requests, with everything they send |
+| No content leaves the computer | `grep -n "call(" *.go`: the nine requests, with everything they send. A failure is one word from the list in `reason`, in `run.go` |
 | No administrator rights | `autostart.go` writes for the current user only |
 
 ## What the token can do
 
-`~/.federia/config.json` holds one token per agent. It lists the IDs of tasks waiting for that agent and reports whether the agent started. Claude Code and Codex keep their own Federia sign-in, which this program never sees. `federia disconnect` deletes the tokens. Removing the agent in Federia revokes them.
+`~/.federia/config.json` holds one token per agent. It lists the IDs of tasks waiting for that agent and reports whether the agent started, and that you disconnected. Claude Code and Codex keep their own Federia sign-in, which this program never sees. `federia disconnect` deletes the tokens. Removing the agent in Federia revokes them.
 
 ## The remaining risk
 
