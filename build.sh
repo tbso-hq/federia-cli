@@ -13,4 +13,4 @@ done
 sed "s/^version=unreleased.*/version=$version/" install.sh > dist/install.sh
 sed "s/^\$version = 'unreleased'.*/\$version = '$version'/" install.ps1 > dist/install.ps1
 cd dist
-if command -v sha256sum > /dev/null; then sha256sum federia-*; else shasum -a 256 federia-*; fi > SHA256SUMS
+{ sha256sum federia-* 2> /dev/null || shasum -a 256 federia-*; } | sed 's/ \*/  /' > SHA256SUMS # Windows adds a star
