@@ -58,7 +58,7 @@ It talks to one address, the Federia server you connected, and to nothing else. 
 | --- | --- |
 | Computer name, and which agents to connect | Once, when you connect |
 | Versions of this program and of the agent, and the system, such as `darwin/arm64` | When it starts, and after a failure |
-| "Any task?" with a token | Every few seconds |
+| "Tell me when a task arrives", with a token | One request per agent stays open, and is renewed every 5 minutes. Nothing connects to your computer from outside |
 | "Received", then "started", "started but not shown" or a reason from the list below | For each task |
 | "Disconnected" | When you run `federia disconnect` |
 

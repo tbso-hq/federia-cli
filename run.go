@@ -9,12 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	mathrand "math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sync"
 	"time"
 )
 
@@ -32,6 +32,7 @@ var (
 	unusual = regexp.MustCompile(`[^\p{L}\p{N} .,'&()-]+`)
 
 	pollPause  = 2 * time.Second
+	longPause  = 2 * time.Minute
 	startLimit = 35 * time.Second // the server waits 60 s for the outcome of a wake
 	showLimit  = 15 * time.Second
 )
@@ -134,22 +135,20 @@ func run() error {
 	log.Printf("federia %s waits for tasks from %s", version(), settings.Server)
 
 	// connect and disconnect change the file: this process then ends, and the service starts it again if needed.
-	unchanged := func() bool {
-		now, err := os.ReadFile(folder("config.json"))
-		return err == nil && bytes.Equal(now, saved)
-	}
-	var agents sync.WaitGroup
 	for _, a := range settings.Agents {
-		agents.Go(func() { a.wait(settings.Server, unchanged) })
+		go a.wait(settings.Server)
 	}
-	agents.Wait()
+	for now := saved; bytes.Equal(now, saved); time.Sleep(pollPause) {
+		_, now = load()
+	}
 	return nil
 }
 
-// wait asks the server for tasks, and starts them one after the other.
-func (a agent) wait(server string, unchanged func() bool) {
+// wait keeps one request open, which the server answers when a task arrives, and starts tasks one after the other.
+// After an error it waits longer each time, for a random part, so that computers never come back all at once.
+func (a agent) wait(server string) {
 	ready := false
-	for pause := pollPause; unchanged(); time.Sleep(pause) {
+	for pause := pollPause; ; time.Sleep(pause/2 + mathrand.N(pause)) {
 		err := error(nil)
 		if !ready {
 			err = a.ready(server)
@@ -162,10 +161,13 @@ func (a agent) wait(server string, unchanged func() bool) {
 			pause = pollPause
 			continue
 		}
-		if pause < time.Minute { // then stay quiet, so that the log stays small
+		if pause < longPause { // then stay quiet, so that the log stays small
 			log.Printf("%s: %v", a.Client, err)
 		}
-		pause = min(2*pause, time.Minute)
+		pause = min(2*pause, longPause)
+		if errors.Is(err, errRefused) {
+			pause = time.Hour
+		}
 	}
 }
 

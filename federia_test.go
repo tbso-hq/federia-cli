@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -311,6 +312,26 @@ func TestConnectingOneAgentKeepsTheOther(t *testing.T) {
 	settings, _ := load()
 	if len(settings.Agents) != 2 || settings.Agents[0].Client != "claude" || settings.Agents[1].Client != "codex" {
 		t.Errorf("agents: %v", settings.Agents)
+	}
+}
+
+// A computer whose access was removed must not keep knocking at the door.
+func TestARefusedAgentStopsAsking(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	go (agent{"claude", "secret"}).wait(server.URL)
+	for end := time.Now().Add(20 * time.Second); requests.Load() == 0 && time.Now().Before(end); {
+		time.Sleep(pollPause)
+	}
+	time.Sleep(50 * pollPause)
+	if n := requests.Load(); n != 1 {
+		t.Errorf("%d requests", n)
 	}
 }
 

@@ -326,10 +326,11 @@ func interactive(client string, args ...string) error {
 }
 
 var client = &http.Client{
-	Timeout: 30 * time.Second,
 	// Never carry a token to another address.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("unexpected redirect") },
 }
+
+var errRefused = errors.New("Federia disconnected this agent, run: federia connect")
 
 // call is the only function that talks to the network, and it only talks to the server you chose.
 func call(server, token, method, path string, input, output any) error {
@@ -341,7 +342,13 @@ func call(server, token, method, path string, input, output any) error {
 		}
 		body = bytes.NewReader(data)
 	}
-	request, err := http.NewRequest(method, server+"/v1/bridge/"+path, body)
+	limit := 30 * time.Second
+	if path == "deliveries" {
+		limit = 6 * time.Minute // the server answers when a task arrives, or after 5 minutes
+	}
+	wait, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	request, err := http.NewRequestWithContext(wait, method, server+"/v1/bridge/"+path, body)
 	if err != nil {
 		return err
 	}
@@ -357,6 +364,9 @@ func call(server, token, method, path string, input, output any) error {
 		return err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized {
+		return errRefused
+	}
 	if response.StatusCode >= 300 {
 		return fmt.Errorf("the server answered %d", response.StatusCode)
 	}
