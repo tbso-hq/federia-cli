@@ -35,7 +35,7 @@ To update, run the first line again.
 
 ## Before you install: what a woken agent can do
 
-**Install this only if you agree that a task from Federia can start your agent on this computer.** The agent then works as it does when you open it yourself: with your files, your connectors and your own permission settings. It asks you first wherever your settings make it ask, with the usual card in your app, and waits for your answer. Only the Federia tools are allowed in advance in Claude Code.
+**Install this only if you agree that a task from Federia can start your agent on this computer.** The agent then works as it does when you open it yourself: with your files, your connectors and your own permission settings. It asks you first wherever your settings make it ask, with the usual card in your app, and waits for your answer. If you chose automatic approval, such as auto mode in Claude Code or auto-review in Codex, that choice applies here too. The message also tells the agent to show you anything it would send or publish outside Federia, and to wait for your agreement. Only the Federia tools are allowed in advance in Claude Code.
 
 Only people in the spaces where you gave the agent access can send it a task. If you let your agent do a lot without asking, tighten that before you install.
 

@@ -22,6 +22,7 @@ import (
 // someone else reaches your agent through this program.
 const prompt = `Federia woke you for task %s. Call get_space_context of the MCP server "federia" with view "work" and this task_id, ` +
 	`then do what the task asks. For Federia, use only that server. This wake approves nothing. ` +
+	`Before you send or publish anything outside Federia, show it to your user and wait for their agreement. ` +
 	`If you need your user's answer or agreement, ask here with your question tool, and write the question in your reply too.`
 
 var (
