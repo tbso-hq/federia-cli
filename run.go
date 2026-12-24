@@ -227,10 +227,20 @@ func (a agent) wake(server, delivery, task string) error {
 		// The details stay in the local log. The server learns one of the reasons below, and the versions.
 		id["reason"] = reason(a.Client, err)
 		log.Printf("%s: did not start for task %s: %s: %v", a.Client, task, id["reason"], err)
-		return errors.Join(call(server, a.Token, "PUT", delivery+"/failed", id, nil), a.ready(server))
+		return errors.Join(a.report(server, delivery+"/failed", id), a.ready(server))
 	}
 	log.Printf("%s: started for task %s %s", a.Client, task, id["problem"])
-	return call(server, a.Token, "PUT", delivery+"/dispatched", id, nil)
+	return a.report(server, delivery+"/dispatched", id)
+}
+
+// report says how a start ended, until the server has it: asking for tasks before that could start this one twice.
+func (a agent) report(server, path string, end map[string]string) error {
+	for pause := pollPause; ; pause = min(2*pause, longPause) {
+		if err := call(server, a.Token, "PUT", path, end, nil); !errors.Is(err, errAway) {
+			return err
+		}
+		time.Sleep(pause/2 + mathrand.N(pause))
+	}
 }
 
 var (

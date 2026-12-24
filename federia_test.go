@@ -93,6 +93,7 @@ type fakeServer struct {
 	task       string
 	mcp        string
 	deliveries int
+	lost       int // reports answered 502, as while the server restarts
 }
 
 func newServer(t *testing.T) *fakeServer {
@@ -125,7 +126,12 @@ func newServer(t *testing.T) *fakeServer {
 		case "deliveries/7/wake":
 			answer = map[string]string{"space_name": "Design \n--team; $(rm)"}
 		default:
-			w.WriteHeader(http.StatusNoContent)
+			status := http.StatusNoContent
+			if s.lost > 0 && (strings.HasSuffix(path, "/dispatched") || strings.HasSuffix(path, "/failed")) {
+				s.lost--
+				status = http.StatusBadGateway
+			}
+			w.WriteHeader(status)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(answer)
@@ -230,6 +236,28 @@ func TestAConversationThatCannotBeShownIsReported(t *testing.T) {
 	}
 	if calls := server.all(); !strings.Contains(calls, "PUT deliveries/7/dispatched") || !strings.Contains(calls, `"problem":"not_shown"`) || *opened != "" {
 		t.Errorf("opened %q, calls:\n%s", *opened, calls)
+	}
+}
+
+// Without its report, the server would offer the task again and a second conversation would start.
+func TestAReportIsSentUntilTheServerHasIt(t *testing.T) {
+	tempHome(t)
+	fakeApp(t, "")
+	claudeSession(t, "Federia - Design --team (rm)", "session_01New", time.Now().Add(time.Minute))
+	for _, end := range []string{"dispatched", "failed"} {
+		bin, server := fakeAgents(t, "claude"), newServer(t)
+		server.lost = 2
+		if end == "failed" {
+			if err := os.WriteFile(filepath.Join(bin, "broken"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := (agent{"claude", "secret"}).poll(server.URL); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(server.all(), "PUT deliveries/7/"+end); got != 3 {
+			t.Errorf("%s was sent %d times, want 3", end, got)
+		}
 	}
 }
 

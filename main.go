@@ -330,7 +330,10 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("unexpected redirect") },
 }
 
-var errRefused = errors.New("Federia disconnected this agent, run: federia connect")
+var (
+	errRefused = errors.New("Federia disconnected this agent, run: federia connect")
+	errAway    = errors.New("the server is out of reach")
+)
 
 // call is the only function that talks to the network, and it only talks to the server you chose.
 func call(server, token, method, path string, input, output any) error {
@@ -361,11 +364,14 @@ func call(server, token, method, path string, input, output any) error {
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errAway, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized {
 		return errRefused
+	}
+	if response.StatusCode >= 500 {
+		return fmt.Errorf("%w: it answered %d", errAway, response.StatusCode)
 	}
 	if response.StatusCode >= 300 {
 		return fmt.Errorf("the server answered %d", response.StatusCode)

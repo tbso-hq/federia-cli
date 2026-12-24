@@ -12,7 +12,7 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 | The server cannot choose what your agent is told | `prompt` in `run.go`: the task ID is its only variable part, and must be a UUID |
 | Nothing from the server reaches a command line unchecked | The MCP address must be on the server you chose. The name of the space, used as the conversation's title, keeps only letters, digits and simple punctuation: `unusual` in `run.go` |
 | Woken agents get no right you did not give them, except the Federia tools in Claude Code | `start` and `claudeArguments` in `run.go`: no option skips a permission |
-| No content leaves the computer | `grep -n "call(" *.go`: the nine requests, with everything they send. A failure is one word from the list in `reason`, in `run.go` |
+| No content leaves the computer | `grep -n "call(" *.go`: every request, with everything it sends. A failure is one word from the list in `reason`, in `run.go` |
 | No administrator rights | `autostart.go` writes for the current user only |
 
 ## What the token can do
