@@ -34,8 +34,8 @@ gh attestation verify ~/.local/bin/federia --repo tbso-hq/federia-cli
 You can also build the same bytes yourself, with Go 1.21 or later, which fetches the exact version named in `go.mod`:
 
 ```sh
-git clone --branch v1.0.0 https://github.com/tbso-hq/federia-cli && cd federia-cli
-./build.sh v1.0.0 && cat dist/SHA256SUMS
+git clone --branch v0.1.0 https://github.com/tbso-hq/federia-cli && cd federia-cli
+./build.sh v0.1.0 && cat dist/SHA256SUMS
 ```
 
 ## Report a problem
