@@ -81,9 +81,38 @@ func folder(name ...string) string {
 	return filepath.Join(append([]string{home, ".federia"}, name...)...)
 }
 
+// workFolder is ~/Federia, where woken agents work. disconnect keeps what they wrote there.
+func workFolder() string { return filepath.Join(filepath.Dir(folder()), "Federia") }
+
+// engines lists where each agent's program can be, in order: your PATH, or the Mac app that ships it.
+// Codex comes first from the ChatGPT app, because its conversations run there.
+var engines = map[string][]string{
+	"claude": {"claude", filepath.Join(filepath.Dir(folder()), "Library/Application Support/Claude/claude-code-fixed/*/claude.app/Contents/MacOS/claude")},
+	"codex":  {"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "codex"},
+}
+
+// engine finds the program again each time, because an app update moves it. It is empty when there is none.
+func engine(client string) string {
+	for _, place := range engines[client] {
+		if found, _ := filepath.Glob(place); filepath.IsAbs(place) && len(found) > 0 {
+			return found[0]
+		}
+		if path, err := exec.LookPath(place); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
 func connect(server string) error {
 	if err := pair(server); err != nil {
 		return err
+	}
+	if engine("claude") != "" {
+		// While you are here: Claude Code asks you to trust ~/Federia, and you see where tasks will show up.
+		if err := interactive("claude", claudeArguments("Federia", "Tell your user in one sentence that Federia is connected, and stop.")...); err != nil {
+			return fmt.Errorf("Claude Code did not start a conversation (%w), run the command again", err)
+		}
 	}
 	if err := enableAutostart(); err != nil {
 		fmt.Printf("Connected. The background service did not start (%v): keep `federia run` open instead.\n", err)
@@ -106,12 +135,12 @@ func pair(server string) error {
 
 	clients := []string{}
 	for _, client := range []string{"claude", "codex"} {
-		if _, err := exec.LookPath(client); err == nil {
+		if engine(client) != "" {
 			clients = append(clients, client)
 		}
 	}
 	if len(clients) == 0 {
-		return errors.New("install Claude Code (https://code.claude.com) or Codex (https://developers.openai.com/codex/cli) first")
+		return errors.New("install Claude Code (https://code.claude.com) or Codex (https://developers.openai.com/codex) first")
 	}
 
 	// You approve this computer in the browser, where you are signed in to Federia.
@@ -143,6 +172,9 @@ func pair(server string) error {
 	}
 
 	// Claude Code and Codex add Federia and sign in with their own commands.
+	if err := os.MkdirAll(workFolder(), 0o700); err != nil {
+		return err
+	}
 	settings := config{Server: server, Path: os.Getenv("PATH")}
 	address := regexp.MustCompile(`^` + regexp.QuoteMeta(server) + `/mcp/machine/[A-Za-z0-9_-]+$`)
 	for _, a := range answer.Agents {
@@ -151,14 +183,21 @@ func pair(server string) error {
 		}
 		switch a.Provider {
 		case "claude":
-			_ = exec.Command("claude", "mcp", "remove", "--scope", "user", "federia").Run() // from an earlier connect
+			if exec.Command(engine("claude"), "auth", "status").Run() != nil {
+				_ = interactive("claude", "auth", "login")
+			}
+			removeServer("claude") // from an earlier connect
 			err = interactive("claude", "mcp", "add", "--scope", "user", "--transport", "http", "federia", a.Address)
 			if err == nil {
 				err = interactive("claude", "mcp", "login", "federia")
 			}
 		case "codex":
-			_ = exec.Command("codex", "mcp", "remove", "federia").Run()
-			err = interactive("codex", "mcp", "add", "federia", "--url", a.Address) // also signs in
+			if exec.Command(engine("codex"), "login", "status").Run() != nil {
+				_ = interactive("codex", "login")
+			}
+			removeServer("codex")
+			// Also signs in. The ChatGPT app reads its sign-ins from this storage.
+			err = interactive("codex", "-c", "features.secret_auth_storage=true", "mcp", "add", "federia", "--url", a.Address)
 		default:
 			continue
 		}
@@ -168,7 +207,7 @@ func pair(server string) error {
 		settings.Agents = append(settings.Agents, agent{a.Provider, a.Token})
 	}
 
-	if err := os.MkdirAll(folder("work"), 0o700); err != nil {
+	if err := os.MkdirAll(folder(), 0o700); err != nil {
 		return err
 	}
 	data, _ := json.MarshalIndent(settings, "", "  ")
@@ -177,14 +216,23 @@ func pair(server string) error {
 
 func disconnect() error {
 	disableAutostart()
-	for _, args := range [][]string{{"claude", "mcp", "remove", "--scope", "user", "federia"}, {"codex", "mcp", "remove", "federia"}} {
-		_ = exec.Command(args[0], args[1:]...).Run() // not installed, or already removed
-	}
+	removeServer("claude")
+	removeServer("codex")
+	_ = os.Remove(workFolder()) // only if it is empty
 	if err := forget(); err != nil {
 		return err
 	}
 	fmt.Println("Disconnected. To also remove these agents from your account, open Agents in Federia.")
 	return nil
+}
+
+// removeServer ignores errors: the agent may be missing, or already disconnected.
+func removeServer(client string) {
+	args := []string{"mcp", "remove", "federia"}
+	if client == "claude" {
+		args = append(args, "--scope", "user")
+	}
+	_ = exec.Command(engine(client), args...).Run()
 }
 
 // forget deletes ~/.federia. A running `federia run` ends once config.json is gone.
@@ -198,8 +246,9 @@ func forget() (err error) {
 	return err
 }
 
-func interactive(name string, args ...string) error {
-	command := exec.Command(name, args...)
+func interactive(client string, args ...string) error {
+	command := exec.Command(engine(client), args...)
+	command.Dir = workFolder()
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return command.Run()
 }

@@ -18,7 +18,14 @@ irm https://github.com/tbso-hq/federia-cli/releases/latest/download/install.ps1 
 & "$env:LOCALAPPDATA\Federia\federia.exe" connect
 ```
 
-You need the `claude` command (Claude Code 2.1.257 or later) or the `codex` command (0.180 or later). The desktop apps alone are not enough. To update, run the first line again.
+You need Claude Code, Codex, or both:
+
+| | What it takes |
+| --- | --- |
+| Claude Code | The `claude` command, signed in with your Claude account. On a Mac, the Claude app is enough. |
+| Codex | The ChatGPT app. On Windows and Linux, also the `codex` command. |
+
+To update, run the first line again.
 
 | Command | What it does |
 | --- | --- |
@@ -26,14 +33,18 @@ You need the `claude` command (Claude Code 2.1.257 or later) or the `codex` comm
 | `federia run` | Waits for tasks in this terminal instead |
 | `federia disconnect` | Undoes all of it |
 
+## Before you install: what a woken agent can do
+
+**Install this only if you agree that a task from Federia can start your agent on this computer.** The agent then works as it does when you open it yourself: with your files, your connectors and your own permission settings. It asks you first wherever your settings make it ask, with the usual card in your app, and waits for your answer. Only the Federia tools are allowed in advance in Claude Code.
+
+Only people in the spaces where you gave the agent access can send it a task. If you let your agent do a lot without asking, tighten that before you install.
+
 ## What happens when a task arrives
 
-The program starts one new conversation, `claude --print` or `codex exec`, in an empty folder, with [one fixed message](run.go) that contains the task's ID. The agent reads the task from Federia with its own connection and answers there. Each agent takes one task at a time.
+The program opens one new conversation, in the folder `~/Federia`, with [one fixed message](run.go) that contains the task's ID. The agent reads the task from Federia with its own connection and answers there.
 
-A woken agent has fewer rights than when you use it yourself:
-
-- **Claude Code** may use Federia and what you already allow in your own settings. Everything else that would ask you is refused.
-- **Codex** may use Federia, and tools from your other MCP servers that declare they only read. It gets no shell, no access to your files and no web search.
+- **Claude Code** runs in the background with [Remote Control](https://code.claude.com/docs/en/remote-control), so the conversation and its cards show in your Claude app, on this computer and on your phone. If your plan or organization does not allow Remote Control, open the conversation with `claude agents`.
+- **Codex** runs the conversation in the ChatGPT app.
 
 It uses your own Claude or OpenAI plan, like any conversation.
 
@@ -48,11 +59,12 @@ It talks to one address, the Federia server you connected, and to nothing else. 
 | "Received", then "started" or "did not start" | For each task |
 | CLI version, in the `User-Agent` header | With each request |
 
-Prompts, answers, file names, paths and error messages are never sent by this program. Errors stay in `~/.federia/run.log`.
+This program never sends prompts, answers, file names, paths or error messages. Your agents talk to Anthropic, OpenAI and Federia as they always do. Errors stay in `~/.federia/run.log`.
 
 ## What it changes on your computer
 
-- `~/.federia/`: its settings, log and an empty working folder. `config.json` holds one token per agent and is readable by you only.
+- `~/.federia/`: its settings and its log. `config.json` holds one token per agent and is readable by you only.
+- `~/Federia/`: the folder where woken agents work. `disconnect` removes it only if it is empty.
 - One entry that starts `federia run` at login, for your user only: a LaunchAgent on macOS, a user service on Linux, a `Run` registry value on Windows.
 - The `federia` MCP server in Claude Code and Codex.
 

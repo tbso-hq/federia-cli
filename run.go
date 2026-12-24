@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -10,38 +11,91 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
-	"strings"
+	"runtime"
 	"sync"
 	"time"
 )
 
 // The whole message an agent receives. The task ID is its only variable part, so nothing written by
-// someone else, not even a title, reaches your agent through this program.
-const prompt = `Federia woke you for task %s. Use only the tools of the MCP server named "federia". ` +
-	`Call get_space_context with view "work" and this task_id, then do what the task asks. ` +
-	`This wake approves nothing. Nobody is watching this conversation: if you need an answer, ask for it on the task in Federia, then stop.`
-
-// How each agent is started. The prompt goes to standard input, never on the command line.
-// Claude Code may use Federia and what you already allowed, and is refused the rest.
-// Codex may use Federia and tools you connected that only read. It has no shell, no file access and no web search.
-func agentCommand(client, wake string) []string {
-	if client == "claude" {
-		return []string{"claude", "--print", "--session-id", wake, "--permission-mode", "dontAsk", "--allowedTools", "mcp__federia"}
-	}
-	return []string{"codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only",
-		"--disable", "shell_tool", "--disable", "view_image", "--web-search", "disabled",
-		"--config", "mcp_servers.federia.default_tools_approval_mode=approve", "-"}
-}
+// someone else reaches your agent through this program.
+const prompt = `Federia woke you for task %s. Call get_space_context of the MCP server "federia" with view "work" and this task_id, ` +
+	`then do what the task asks. For Federia, use only that server. This wake approves nothing. ` +
+	`If you need your user's answer or agreement, ask here with your question tool, and write the question in your reply too.`
 
 var (
-	uuid   = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
-	number = regexp.MustCompile(`^[0-9]{1,18}$`)
+	uuid    = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	number  = regexp.MustCompile(`^[0-9]{1,18}$`)
+	unusual = regexp.MustCompile(`[^\p{L}\p{N} .,'&()-]+`)
 
 	pollPause  = 2 * time.Second
-	startCheck = 20 * time.Second // the server waits 60 s for the outcome of a wake
-	turnLimit  = time.Hour
+	startLimit = 50 * time.Second // the server waits 60 s for the outcome of a wake
 )
+
+// start opens a new conversation for one message, in ~/Federia, with the rights you give the agent every day:
+// it asks you in its app before anything you have not allowed. The title only names the conversation.
+func start(limit context.Context, client, title, message string) error {
+	if client == "claude" {
+		_, err := output(limit, "claude", claudeArguments(title, message)...)
+		return err
+	}
+	// Codex creates the conversation, then the ChatGPT app runs the message, where you can see it and answer.
+	events, err := output(limit, "codex", "exec", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
+	if err != nil {
+		return err
+	}
+	thread := regexp.MustCompile(`"thread_id":"([0-9a-f-]{36})"`).FindSubmatch(events)
+	if thread == nil {
+		return errors.New("codex created no conversation")
+	}
+	id := string(thread[1])
+	if _, err := output(limit, "codex", "queue", "--thread", id, "--message", message); err != nil {
+		return err
+	}
+	if err := openLink("codex://threads/wake/" + id); err != nil {
+		return fmt.Errorf("the ChatGPT app did not open: %w", err)
+	}
+	// Codex writes the message in the conversation's file once it starts.
+	file := filepath.Join(filepath.Dir(folder()), ".codex", "sessions", "*", "*", "*", "*"+id+".jsonl")
+	for limit.Err() == nil {
+		if found, _ := filepath.Glob(file); len(found) > 0 {
+			if text, _ := os.ReadFile(found[0]); bytes.Contains(text, []byte(message[:60])) /* up to its task ID */ {
+				return nil
+			}
+		}
+		time.Sleep(pollPause / 4)
+	}
+	return errors.New("the ChatGPT app did not start the conversation")
+}
+
+// claudeArguments starts Claude Code in the background, with Remote Control so that the conversation and its
+// questions show in your Claude app. Only the Federia tools are allowed in advance.
+func claudeArguments(title, message string) []string {
+	return []string{"--bg", "--name", title, "--remote-control", title, "--allowedTools", "mcp__federia", "--", message}
+}
+
+func output(limit context.Context, client string, args ...string) ([]byte, error) {
+	command := exec.CommandContext(limit, engine(client), args...)
+	command.Dir = workFolder()
+	command.WaitDelay = time.Second
+	out, err := command.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("%w\n%s", err, out[max(0, len(out)-1000):])
+	}
+	return out, nil
+}
+
+// openLink gives a link to the app that handles it, without taking the focus on macOS.
+var openLink = func(link string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", "-g", link).Run()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", link).Run()
+	}
+	return exec.Command("xdg-open", link).Run()
+}
 
 func run() error {
 	saved, err := os.ReadFile(folder("config.json"))
@@ -68,7 +122,7 @@ func run() error {
 	return nil
 }
 
-// wait asks the server for tasks, and handles them one at a time.
+// wait asks the server for tasks, and starts them one after the other.
 func (a agent) wait(server string, unchanged func() bool) {
 	ready := false
 	for pause := pollPause; unchanged(); time.Sleep(pause) {
@@ -120,47 +174,20 @@ func (a agent) wake(server, delivery, task string) error {
 	}
 	id := map[string]string{"request_id": rand.Text()}
 	var wake struct {
-		ID string `json:"wake_id"`
+		Space string `json:"space_name"`
+		Case  string `json:"case_title"`
 	}
 	if err := call(server, a.Token, "POST", delivery+"/wake", id, &wake); err != nil {
 		return err
 	}
-	if !uuid.MatchString(wake.ID) {
-		return errors.New("unexpected answer from the server")
-	}
-
-	limit, cancel := context.WithTimeout(context.Background(), turnLimit)
+	title := []rune(unusual.ReplaceAllString(cmp.Or(wake.Space, wake.Case), ""))
+	limit, cancel := context.WithTimeout(context.Background(), startLimit)
 	defer cancel()
-	args := agentCommand(a.Client, wake.ID)
-	command := exec.CommandContext(limit, args[0], args[1:]...)
-	command.Dir = folder("work") // an empty folder
-	command.WaitDelay = 10 * time.Second
-	command.Stdin = strings.NewReader(fmt.Sprintf(prompt, task))
-	var output bytes.Buffer
-	command.Stdout, command.Stderr = &output, &output
-
-	ended := make(chan error, 1)
-	go func() { ended <- command.Run() }()
-	var result error
-	running := false
-	select {
-	case result = <-ended:
-	case <-time.After(startCheck):
-		running = true
-	}
-	if result != nil {
+	if err := start(limit, a.Client, "Federia - "+string(title[:min(60, len(title))]), fmt.Sprintf(prompt, task)); err != nil {
 		// The reason stays in the local log. The server only learns that the agent did not start.
-		log.Printf("%s: did not start for task %s: %v\n%s", a.Client, task, result, tail(output.Bytes()))
+		log.Printf("%s: did not start for task %s: %v", a.Client, task, err)
 		return call(server, a.Token, "PUT", delivery+"/failed", map[string]string{"request_id": id["request_id"], "reason": "open_failed"}, nil)
 	}
-	log.Printf("%s: started for task %s, conversation %s", a.Client, task, wake.ID)
-	err := call(server, a.Token, "PUT", delivery+"/dispatched", id, nil)
-	if running {
-		if result = <-ended; result != nil {
-			log.Printf("%s: stopped on task %s: %v\n%s", a.Client, task, result, tail(output.Bytes()))
-		}
-	}
-	return err
+	log.Printf("%s: started for task %s", a.Client, task)
+	return call(server, a.Token, "PUT", delivery+"/dispatched", id, nil)
 }
-
-func tail(output []byte) []byte { return output[max(0, len(output)-1000):] }

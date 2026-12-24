@@ -30,6 +30,7 @@ Description=Federia: start Claude Code and Codex when a task arrives
 ExecStart="%s" run
 Restart=always
 RestartSec=5
+KillMode=process
 StandardError=append:%s
 
 [Install]
