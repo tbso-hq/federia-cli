@@ -33,7 +33,7 @@ To update, run the first line again.
 | --- | --- |
 | `federia connect` | Asks you to approve this computer in your browser, adds Federia to Claude Code and Codex with their own `mcp add` command, then waits for tasks in the background |
 | `federia run` | Waits for tasks in this terminal instead |
-| `federia disconnect` | Undoes all of it. Only the program itself stays, for you to delete or to connect again |
+| `federia disconnect` | Undoes all of it. The program itself stays, and `~/Federia` too if your agents left files there |
 
 ## Before you install: what a woken agent can do
 
