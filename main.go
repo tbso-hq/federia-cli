@@ -291,11 +291,12 @@ func disconnect() error {
 	return nil
 }
 
+// signedIn asks the agent itself. Without an answer, it lets the agent start.
 func signedIn(client string) bool {
 	status := map[string][]string{"claude": {"auth", "status"}, "codex": {"login", "status"}}[client]
 	limit, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return exec.CommandContext(limit, engine(client), status...).Run() == nil
+	return exec.CommandContext(limit, engine(client), status...).Run() == nil || limit.Err() != nil
 }
 
 // removeServer ignores errors: the agent may be missing, or already disconnected.

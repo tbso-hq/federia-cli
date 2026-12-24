@@ -41,6 +41,9 @@ var (
 // start opens a new conversation for one message, in ~/Federia, with the rights you give the agent every day:
 // it asks you in its app before anything you have not allowed. The title only names the conversation.
 func start(limit context.Context, client, title, message string) error {
+	if !signedIn(client) { // Claude Code would open a conversation that can do nothing
+		return errors.New("signed out")
+	}
 	if client == "claude" {
 		since := time.Now()
 		if _, err := output(limit, "claude", claudeArguments(title, message)...); err != nil {

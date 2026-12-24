@@ -49,6 +49,9 @@ func TestMain(m *testing.M) {
 	file, _ := os.OpenFile(filepath.Join(folder, "started.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	fmt.Fprintln(file, line)
 	file.Close()
+	if _, err := os.Stat(filepath.Join(folder, "signed out")); err == nil && strings.Contains(line, " status") {
+		os.Exit(1)
+	}
 	if _, err := os.Stat(filepath.Join(folder, "broken")); err == nil && !strings.Contains(line, " status") {
 		fmt.Println("private detail about this computer")
 		os.Exit(1)
@@ -180,7 +183,7 @@ func TestATaskStartsClaudeWithTheFixedPrompt(t *testing.T) {
 	if *opened != "claude://claude.ai/code/session_01New" || strings.Contains(server.all(), "not_shown") {
 		t.Errorf("opened %q, calls:\n%s", *opened, server.all())
 	}
-	want := "claude --bg --name " + title + " --remote-control " + title + " --allowedTools mcp__federia -- " + fmt.Sprintf(prompt, taskID) + "\n"
+	want := "claude auth status\nclaude --bg --name " + title + " --remote-control " + title + " --allowedTools mcp__federia -- " + fmt.Sprintf(prompt, taskID) + "\n"
 	if got := started(bin); got != want {
 		t.Errorf("started\n%s\nwant\n%s", got, want)
 	}
@@ -216,7 +219,7 @@ func TestATaskStartsCodexInTheApp(t *testing.T) {
 	if err := (agent{"codex", "secret"}).poll(server.URL); err != nil {
 		t.Fatal(err)
 	}
-	want := "codex exec -c notify=[] --skip-git-repo-check --json -- Federia - Design --team (rm) (reply OK)\n" +
+	want := "codex login status\ncodex exec -c notify=[] --skip-git-repo-check --json -- Federia - Design --team (rm) (reply OK)\n" +
 		"codex queue --thread " + threadID + " --message " + message + "\n"
 	if got := started(bin); got != want {
 		t.Errorf("started\n%s\nwant\n%s", got, want)
@@ -257,6 +260,23 @@ func TestAReportIsSentUntilTheServerHasIt(t *testing.T) {
 		}
 		if got := strings.Count(server.all(), "PUT deliveries/7/"+end); got != 3 {
 			t.Errorf("%s was sent %d times, want 3", end, got)
+		}
+	}
+}
+
+// Claude Code opens a conversation even when it is signed out, and that conversation can do nothing.
+func TestASignedOutAgentIsNotStarted(t *testing.T) {
+	tempHome(t)
+	for client, status := range map[string]string{"claude": "claude auth status", "codex": "codex login status"} {
+		bin, server := fakeAgents(t, client), newServer(t)
+		if err := os.WriteFile(filepath.Join(bin, "signed out"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := (agent{client, "secret"}).poll(server.URL); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(server.all(), `"reason":"signed_out"`) || strings.ReplaceAll(started(bin), status+"\n", "") != "" {
+			t.Errorf("started\n%s\ncalls:\n%s", started(bin), server.all())
 		}
 	}
 }
