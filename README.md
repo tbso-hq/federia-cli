@@ -50,6 +50,8 @@ The program opens one new conversation, in the folder `~/Federia`, with [one fix
 
 It uses your own Claude or OpenAI plan, like any conversation.
 
+**If macOS says that "federia" tried to access data from other apps and was blocked:** Claude Code looked in Google Chrome's folder, and macOS names the program that started it. This program never reads that folder. You have nothing to allow, and the task runs all the same.
+
 ## What it sends, and to whom
 
 It talks to one address, the Federia server you connected, and to nothing else. There is no analytics and no automatic update.
