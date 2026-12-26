@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,6 +47,14 @@ func TestMain(m *testing.M) {
 	}
 	if name == "codex" && os.Args[1] == "exec" {
 		fmt.Printf(`{"type":"thread.started","thread_id":"%s"}`+"\n", threadID)
+	}
+	if name == "codex" && os.Args[1] == "app-server" { // answers until its input closes, like the real one
+		for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
+			if strings.Contains(lines.Text(), "thread/name/set") {
+				line += " " + lines.Text()
+				fmt.Println(`{"method":"thread/name/updated","params":{}}` + "\n" + `{"id":2,"result":{}}`)
+			}
+		}
 	}
 	file, _ := os.OpenFile(filepath.Join(folder, "started.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	fmt.Fprintln(file, line)
@@ -222,7 +231,8 @@ func TestATaskStartsCodexInTheApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "codex login status\ncodex exec -c notify=[] -c mcp_servers.federia.enabled=false --skip-git-repo-check --json -- Federia - Design --team (rm) (reply OK)\n" +
-		"codex queue --thread " + threadID + " --message " + message + "\n"
+		"codex queue --thread " + threadID + " --message " + message + "\n" +
+		`codex app-server {"id":2,"method":"thread/name/set","params":{"name":"Federia - Design --team (rm)","threadId":"` + threadID + `"}}` + "\n"
 	if got := started(bin); got != want {
 		t.Errorf("started\n%s\nwant\n%s", got, want)
 	}

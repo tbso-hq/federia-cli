@@ -68,6 +68,9 @@ func start(limit context.Context, client, title, message string) error {
 	if _, err := output(limit, "codex", "queue", "--thread", id, "--message", message); err != nil {
 		return err
 	}
+	if err := nameCodex(limit, id, title); err != nil { // the task matters more than its name
+		log.Printf("codex: could not name the conversation: %v", err)
+	}
 	if err := openLink("codex://threads/wake/" + id); err != nil {
 		return fmt.Errorf("%w: %w", errApp, err)
 	}
@@ -83,6 +86,55 @@ func start(limit context.Context, client, title, message string) error {
 		time.Sleep(pollPause / 4)
 	}
 	return errApp
+}
+
+// nameCodex names the conversation, which the app would call "Reply OK to..." after its first message. No codex command
+// does it: its app server does, and stops when its input closes.
+func nameCodex(limit context.Context, id, title string) error {
+	limit, cancel := context.WithTimeout(limit, showLimit/3)
+	defer cancel()
+	command := exec.CommandContext(limit, engine("codex"), "app-server")
+	command.Dir, command.WaitDelay = workFolder(), time.Second
+	in, err := command.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := command.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := command.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		_ = in.Close()
+		_ = command.Wait()
+	}()
+	ask := json.NewEncoder(in)
+	for _, message := range []any{
+		map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]string{"name": "federia-cli", "version": version()}}},
+		map[string]any{"method": "initialized"},
+		map[string]any{"id": 2, "method": "thread/name/set", "params": map[string]string{"threadId": id, "name": title}},
+	} {
+		if err := ask.Encode(message); err != nil {
+			return err
+		}
+	}
+	for answers := json.NewDecoder(out); ; {
+		var answer struct {
+			ID    int
+			Error json.RawMessage
+		}
+		if err := answers.Decode(&answer); err != nil {
+			return cmp.Or(limit.Err(), err)
+		}
+		if answer.Error != nil {
+			return fmt.Errorf("%s", answer.Error)
+		}
+		if answer.ID == 2 {
+			return nil
+		}
+	}
 }
 
 // claudeArguments starts Claude Code in the background, with Remote Control: that is what lets your Claude app
