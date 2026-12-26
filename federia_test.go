@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	testTask = "11111111-1111-4111-8111-111111111111"
+	testTask = "task-x4f9tq"
 	threadID = "22222222-2222-4222-8222-222222222222"
 )
 
@@ -200,14 +200,15 @@ func TestATaskStartsClaudeWithTheFixedPrompt(t *testing.T) {
 	}
 }
 
-// The stand-in for the ChatGPT app writes the message in the conversation's file when it opens the link.
+// The stand-in for the ChatGPT app writes the message in the conversation's file, as JSON, when it opens the link.
 func fakeApp(t *testing.T, message string) *string {
 	opened := ""
 	real := openLink
 	t.Cleanup(func() { openLink = real })
 	openLink = func(link string) error {
 		opened = link
-		return writeFile(filepath.Join(filepath.Dir(folder()), ".codex", "sessions", "2026", "12", "24", "rollout-"+threadID+".jsonl"), message)
+		line, _ := json.Marshal(message)
+		return writeFile(filepath.Join(filepath.Dir(folder()), ".codex", "sessions", "2026", "12", "24", "rollout-"+threadID+".jsonl"), string(line))
 	}
 	return &opened
 }

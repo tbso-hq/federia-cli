@@ -71,11 +71,12 @@ func start(limit context.Context, client, title, message string) error {
 	if err := openLink("codex://threads/wake/" + id); err != nil {
 		return fmt.Errorf("%w: %w", errApp, err)
 	}
-	// Codex writes the message in the conversation's file once it starts.
+	// Codex writes the message in the conversation's file once it starts. Its first words, up to the task ID, are written as is.
+	first, _, _ := strings.Cut(message, ".")
 	file := filepath.Join(filepath.Dir(folder()), ".codex", "sessions", "*", "*", "*", "*"+id+".jsonl")
 	for limit.Err() == nil {
 		if found, _ := filepath.Glob(file); len(found) > 0 {
-			if text, _ := os.ReadFile(found[0]); bytes.Contains(text, []byte(message[:60])) /* up to its task ID */ {
+			if text, _ := os.ReadFile(found[0]); bytes.Contains(text, []byte(first)) {
 				return nil
 			}
 		}
