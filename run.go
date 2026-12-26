@@ -28,7 +28,7 @@ const prompt = `Federia woke you for task %s. On the MCP server "federia", call 
 	`If you need your user's answer or agreement, ask here with your question tool, and write the question in your reply too.`
 
 var (
-	uuid    = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	taskID  = regexp.MustCompile(`^(task-[2-9b-df-hjkmnp-tv-xz]{6}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$`) // no vowel, so no word
 	number  = regexp.MustCompile(`^[0-9]{1,18}$`)
 	link    = regexp.MustCompile(`^session_[A-Za-z0-9]+$`)
 	unusual = regexp.MustCompile(`[^\p{L}\p{N} .,'&()-]+`)
@@ -204,7 +204,7 @@ func (a agent) poll(server string) error {
 	}
 	var failed error
 	for _, d := range list.Deliveries {
-		if !number.MatchString(d.ID) || !uuid.MatchString(d.Task) {
+		if !number.MatchString(d.ID) || !taskID.MatchString(d.Task) {
 			return errors.New("unexpected answer from the server")
 		}
 		if err := a.wake(server, "deliveries/"+d.ID, d.Task); err != nil {
