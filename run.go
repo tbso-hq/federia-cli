@@ -38,6 +38,7 @@ var (
 	patience   = 20 * time.Second
 	startLimit = 35 * time.Second // the server waits 60 s for the outcome of a wake
 	showLimit  = 15 * time.Second
+	nameLimit  = 5 * time.Second
 )
 
 // start opens a new conversation for one message, in ~/Federia, with the rights you give the agent every day:
@@ -90,11 +91,12 @@ func start(limit context.Context, client, title, message string) error {
 
 // nameCodex names the conversation, which the app would call "Reply OK to..." after its first message. No codex command
 // does it: its app server does, and stops when its input closes.
-func nameCodex(limit context.Context, id, title string) error {
-	limit, cancel := context.WithTimeout(limit, showLimit/3)
+func nameCodex(limit context.Context, id, title string) (err error) {
+	limit, cancel := context.WithTimeout(limit, nameLimit)
 	defer cancel()
 	command := exec.CommandContext(limit, engine("codex"), "app-server")
-	command.Dir, command.WaitDelay = workFolder(), time.Second
+	var details bytes.Buffer
+	command.Dir, command.WaitDelay, command.Stderr = workFolder(), time.Second, &details
 	in, err := command.StdinPipe()
 	if err != nil {
 		return err
@@ -108,7 +110,9 @@ func nameCodex(limit context.Context, id, title string) error {
 	}
 	defer func() {
 		_ = in.Close()
-		_ = command.Wait()
+		if end := command.Wait(); err != nil {
+			err = fmt.Errorf("%w, %v\n%s", err, end, details.Bytes()[max(0, details.Len()-1000):])
+		}
 	}()
 	ask := json.NewEncoder(in)
 	for _, message := range []any{

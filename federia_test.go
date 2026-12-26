@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -51,6 +52,15 @@ func TestMain(m *testing.M) {
 	if name == "codex" && os.Args[1] == "app-server" { // answers until its input closes, like the real one
 		for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
 			if strings.Contains(lines.Text(), "thread/name/set") {
+				if way, _ := os.ReadFile(filepath.Join(folder, "naming")); string(way) == "refused" {
+					fmt.Println(`{"id":2,"error":{"message":"no such conversation"}}`)
+					continue
+				} else if string(way) == "stopped" {
+					fmt.Fprintln(os.Stderr, "unreadable settings")
+					os.Exit(3)
+				} else if string(way) == "silent" {
+					time.Sleep(time.Minute)
+				}
 				line += " " + lines.Text()
 				fmt.Println(`{"method":"thread/name/updated","params":{}}` + "\n" + `{"id":2,"result":{}}`)
 			}
@@ -238,6 +248,37 @@ func TestATaskStartsCodexInTheApp(t *testing.T) {
 	}
 	if *opened != "codex://threads/wake/"+threadID || !strings.Contains(server.all(), "dispatched") {
 		t.Errorf("opened %q, calls:\n%s", *opened, server.all())
+	}
+}
+
+// The name is a comfort: whatever happens to it, the task starts, at once, and the log says why it has none.
+func TestATaskStartsWithoutTheNameOfItsConversation(t *testing.T) {
+	for way, why := range map[string]string{"refused": "no such conversation", "stopped": "exit status 3\nunreadable settings", "silent": "deadline exceeded"} {
+		t.Run(way, func(t *testing.T) {
+			tempHome(t)
+			bin, server := fakeAgents(t, "codex"), newServer(t)
+			if err := os.WriteFile(filepath.Join(bin, "naming"), []byte(way), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			opened, notes := fakeApp(t, fmt.Sprintf(prompt, testTask)), &strings.Builder{}
+			log.SetOutput(notes)
+			defer log.SetOutput(os.Stderr)
+			since := time.Now()
+			if way == "silent" {
+				real := nameLimit
+				nameLimit = 100 * time.Millisecond
+				defer func() { nameLimit = real }()
+			}
+			if err := (agent{"codex", "secret"}).poll(server.URL); err != nil {
+				t.Fatal(err)
+			}
+			if *opened != "codex://threads/wake/"+threadID || !strings.Contains(server.all(), "dispatched") {
+				t.Errorf("opened %q, calls:\n%s", *opened, server.all())
+			}
+			if !strings.Contains(notes.String(), why) || time.Since(since) > startLimit {
+				t.Errorf("after %s, noted %q, want %q", time.Since(since), notes, why)
+			}
+		})
 	}
 }
 
