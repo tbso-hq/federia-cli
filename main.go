@@ -202,7 +202,9 @@ func pair(server string, clients []string) error {
 	if !regexp.MustCompile(`^[A-Z0-9]{3}-[A-Z0-9]{3}$`).MatchString(request.Code) {
 		return errors.New("unexpected answer from the server")
 	}
-	fmt.Printf("Open this page within 10 minutes to approve this computer:\n\n  %s/app/agents/mac#%s\n\n", server, request.Code)
+	page := server + "/app/agents/mac#" + request.Code
+	fmt.Printf("Approve this computer within 10 minutes, in the page that opens in your browser.\nIf it does not open, copy this address into your browser:\n\n%s\n\n", page)
+	go openLink(page) // without waiting: some browsers keep the command running until you close them
 	var answer struct {
 		Status string
 		Agents []struct {

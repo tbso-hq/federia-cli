@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 		pollPause, startLimit, showLimit, patience = 10*time.Millisecond, 5*time.Second, 100*time.Millisecond, 50*time.Millisecond
 		engines = map[string][]string{"claude": {"claude"}, "codex": {"codex"}} // never the real apps
 		hasApp = func(string, string) bool { return true }
+		openLink = func(string) error { return errors.New("no browser in tests") }
 		os.Exit(m.Run())
 	}
 	folder := filepath.Dir(os.Args[0])
@@ -450,6 +451,31 @@ func TestConnectUsesTheAgentsOwnCommands(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("config.json is readable by others: %v", info.Mode())
+	}
+}
+
+func TestConnectOpensTheApprovalPage(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	server, opened, real := newServer(t), make(chan string, 1), openLink
+	t.Cleanup(func() { openLink = real })
+	closed := make(chan bool)
+	defer close(closed)
+	openLink = func(link string) error {
+		opened <- link
+		<-closed // some browsers keep the command running until you close them
+		return nil
+	}
+	if err := pair(server.URL, []string{"claude"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case link := <-opened:
+		if link != server.URL+"/app/agents/mac#ABC-234" {
+			t.Errorf("opened %s", link)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the page was not opened")
 	}
 }
 

@@ -31,4 +31,4 @@ mkdir -p "$HOME/.local/bin"
 mv "$file" "$HOME/.local/bin/federia"
 echo "Installed $HOME/.local/bin/federia ($version). Next, run:"
 echo
-echo '  ~/.local/bin/federia connect'
+echo '~/.local/bin/federia connect'

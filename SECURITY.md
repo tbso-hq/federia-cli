@@ -8,7 +8,7 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 | --- | --- |
 | No third-party code | `go.mod` has no `require` line |
 | One network function, one server, no redirect | `call` in `main.go`. `grep -n "http\." *.go` finds no other request |
-| Only fixed programs are started: `claude`, `codex`, `launchctl`, `systemctl`, `reg`, `xdg-mime`, itself, and the system command that opens a `claude://` or `codex://` link | `grep -n "exec.Command" *.go`. No shell is used |
+| Only fixed programs are started: `claude`, `codex`, `launchctl`, `systemctl`, `reg`, `xdg-mime`, itself, and the system command that opens a `claude://` or `codex://` link, or the page where you approve this computer | `grep -n "exec.Command" *.go`. No shell is used |
 | The server cannot choose what your agent is told | `prompt` in `run.go`: the task ID is its only variable part, and must be a UUID |
 | Nothing from the server reaches a command line unchecked | The MCP address must be on the server you chose. The name of the space, used as the conversation's title, keeps only letters, digits and simple punctuation: `unusual` in `run.go` |
 | Woken agents get no right you did not give them, except the Federia tools in Claude Code | `start` and `claudeArguments` in `run.go`: no option skips a permission |

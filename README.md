@@ -31,7 +31,7 @@ To update, run the first line again.
 
 | Command | What it does |
 | --- | --- |
-| `federia connect` | Asks you to approve this computer in your browser, adds Federia to Claude Code and Codex with their own `mcp add` command, then waits for tasks in the background |
+| `federia connect` | Opens a page in your browser where you approve this computer, adds Federia to Claude Code and Codex with their own `mcp add` command, then waits for tasks in the background |
 | `federia run` | Waits for tasks in this terminal instead |
 | `federia disconnect` | Undoes all of it. The program itself stays, and `~/Federia` too if your agents left files there |
 
