@@ -25,4 +25,4 @@ if (-not $expected -or (Get-FileHash $download -Algorithm SHA256).Hash -ne $expe
 Remove-Item "$program.old" -ErrorAction SilentlyContinue
 if (Test-Path $program) { Move-Item $program "$program.old" }
 Move-Item $download $program
-Write-Host "Installed $program ($version). Next, run:`n`n  & `"$program`" connect"
+Write-Host "Installed $program ($version). Next, run:`n`n& `"$program`" connect"

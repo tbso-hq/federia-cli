@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -122,10 +123,13 @@ func output(limit context.Context, client string, args ...string) ([]byte, error
 	return out, nil
 }
 
-// openLink gives a link to the app that handles it, without taking the focus on macOS.
+// openLink gives a link to the app that handles it. On macOS, only a web page takes the focus.
 var openLink = func(address string) error {
 	switch runtime.GOOS {
 	case "darwin":
+		if strings.HasPrefix(address, "http") {
+			return exec.Command("open", address).Run()
+		}
 		return exec.Command("open", "-g", address).Run()
 	case "windows":
 		return exec.Command("rundll32", "url.dll,FileProtocolHandler", address).Run()
