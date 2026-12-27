@@ -662,3 +662,10 @@ func execute(program string, args ...string) (string, error) {
 	out, err := exec.Command(program, args...).CombinedOutput()
 	return string(out), err
 }
+
+// The agent takes its task first, and asks Federia for nothing that this task does not need.
+func TestPromptNamesOnlyTheTask(t *testing.T) {
+	if !strings.Contains(prompt, "call get_task with this task_id") || strings.Contains(prompt, "get_space") {
+		t.Fatalf("prompt: %s", prompt)
+	}
+}
