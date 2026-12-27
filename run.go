@@ -22,7 +22,7 @@ import (
 // The whole message an agent receives. The task ID is its only variable part, so nothing written by
 // someone else reaches your agent through this program. get_task comes first: Federia never sends a taken task again.
 const prompt = `Federia woke you for task %s. On the MCP server "federia", call get_task with this task_id to take the task, ` +
-	`then get_space_context with view "work" and this task_id, and do what the task asks. ` +
+	`and do what it asks. ` +
 	`For Federia, use only that server. This wake approves nothing. ` +
 	`Before you send or publish anything outside Federia, show it to your user and wait for their agreement. ` +
 	`If you need your user's answer or agreement, ask here with your question tool, and write the question in your reply too.`
