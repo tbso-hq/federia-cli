@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 )
@@ -32,10 +33,24 @@ func checkTaskRoot() error {
 	return nil
 }
 
+// Resolve only our own folder. The client may report /private/var for /var
+// on macOS, or use different case on Windows.
+func sameTaskFolder(dir, cwd string) bool {
+	if rel, err := filepath.Rel(dir, cwd); err == nil && rel == "." {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(resolved, cwd)
+	return err == nil && rel == "."
+}
+
 // The launcher exits before the background session. Only associate a session
 // with its own folder, never by title or by the launcher's PID.
-func trackSession(dir, cwd string, pid int) {
-	if pid <= 0 || cwd != dir {
+func trackSession(dir string, pid int) {
+	if pid <= 0 {
 		return
 	}
 	f, err := os.OpenFile(dir+".pid", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

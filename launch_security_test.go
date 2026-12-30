@@ -39,8 +39,12 @@ func TestTaskFolders(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, dir := range []string{dirs[0], dirs[1], dirs[2], dirs[5]} {
-		parent, _ := filepath.EvalSymlinks(folder("tasks"))
-		if seen[dir] || filepath.Dir(dir) != parent {
+		parent, err := os.Stat(folder("tasks"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := os.Stat(filepath.Dir(dir))
+		if err != nil || seen[dir] || !os.SameFile(parent, actual) {
 			t.Fatalf("unexpected folder %s", dir)
 		}
 		seen[dir] = true
@@ -115,5 +119,34 @@ func TestCleanupNeedsACompleteSessionRecord(t *testing.T) {
 	cleanTaskFolders()
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatal("removed folder using linked session record")
+	}
+}
+
+func TestSessionFolderAliases(t *testing.T) {
+	tempHome(t)
+	home := filepath.Dir(folder())
+	alias := filepath.Join(t.TempDir(), "home")
+	if runtime.GOOS == "windows" {
+		alias = strings.ToUpper(home)
+	} else if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", alias)
+	t.Setenv("USERPROFILE", alias)
+	dir, err := newTaskFolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := filepath.Join(home, ".federia", "tasks", filepath.Base(dir))
+	data, _ := json.Marshal(map[string]any{"cwd": actual, "pid": os.Getpid(), "name": "Project", "startedAt": time.Now().UnixMilli(), "bridgeSessionId": "session_Test"})
+	if err := writeFile(filepath.Join(home, ".claude", "sessions", "current.json"), string(data)); err != nil {
+		t.Fatal(err)
+	}
+	fakeApp(t, "")
+	if err := showClaude(dir, "Project", time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir + ".pid"); err != nil {
+		t.Fatal(err)
 	}
 }

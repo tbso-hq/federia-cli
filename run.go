@@ -229,10 +229,12 @@ func showClaude(dir, title string, since time.Time) error {
 			if json.Unmarshal(text, &session) != nil {
 				continue
 			}
-			if session.Name != title || session.StartedAt < since.UnixMilli() || (session.Cwd != "" && session.Cwd != dir) {
+			if session.Name != title || session.StartedAt < since.UnixMilli() || (session.Cwd != "" && !sameTaskFolder(dir, session.Cwd)) {
 				continue
 			}
-			trackSession(dir, session.Cwd, session.PID)
+			if session.Cwd != "" {
+				trackSession(dir, session.PID)
+			}
 			if link.MatchString(session.BridgeSessionID) {
 				if openLink("claude://claude.ai/code/"+session.BridgeSessionID) == nil {
 					return nil
