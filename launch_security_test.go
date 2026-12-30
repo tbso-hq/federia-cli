@@ -128,8 +128,15 @@ func TestSessionFolderAliases(t *testing.T) {
 	alias := filepath.Join(t.TempDir(), "home")
 	if runtime.GOOS == "windows" {
 		alias = strings.ToUpper(home)
-	} else if err := os.Symlink(home, alias); err != nil {
-		t.Fatal(err)
+	} else {
+		second := filepath.Join(t.TempDir(), "second")
+		if err := os.Symlink(home, second); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(second, alias); err != nil {
+			t.Fatal(err)
+		}
+		home = second
 	}
 	t.Setenv("HOME", alias)
 	t.Setenv("USERPROFILE", alias)

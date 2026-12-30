@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 // Never reuse a task folder, even when the same delivery is retried.
@@ -33,18 +34,18 @@ func checkTaskRoot() error {
 	return nil
 }
 
-// Resolve only our own folder. The client may report /private/var for /var
-// on macOS, or use different case on Windows.
+// A client can report the same folder through another path, for example
+// under /private/var on macOS. Only the original folder is used for cleanup.
 func sameTaskFolder(dir, cwd string) bool {
-	if rel, err := filepath.Rel(dir, cwd); err == nil && rel == "." {
-		return true
+	if !filepath.IsAbs(cwd) || !strings.EqualFold(filepath.VolumeName(dir), filepath.VolumeName(cwd)) {
+		return false
 	}
-	resolved, err := filepath.EvalSymlinks(dir)
+	original, err := os.Stat(dir)
 	if err != nil {
 		return false
 	}
-	rel, err := filepath.Rel(resolved, cwd)
-	return err == nil && rel == "."
+	reported, err := os.Stat(cwd)
+	return err == nil && os.SameFile(original, reported)
 }
 
 // The launcher exits before the background session. Only associate a session
