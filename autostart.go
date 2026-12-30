@@ -50,10 +50,44 @@ func autostartFile() string {
 	return filepath.Join(home, ".config", "systemd", "user", "federia.service")
 }
 
+func linuxService(self, log string) (string, error) {
+	if strings.ContainsAny(self+log, "\r\n") {
+		return "", fmt.Errorf("service paths cannot contain line breaks")
+	}
+	// ExecStart parses quoted words. StandardError takes the path literally.
+	// Both directives expand % specifiers.
+	quote := strings.NewReplacer("%", "%%", `\`, `\\`, `"`, `\"`)
+	return fmt.Sprintf(systemdUnit, quote.Replace(self), strings.ReplaceAll(log, "%", "%%")), nil
+}
+
+func autostartWarning(self string) string {
+	standard := filepath.Join(filepath.Dir(folder()), ".local", "bin", "federia")
+	if runtime.GOOS == "windows" {
+		standard = filepath.Join(os.Getenv("LOCALAPPDATA"), "Federia", "federia.exe")
+		if strings.EqualFold(self, standard) {
+			return ""
+		}
+	}
+	if self == standard {
+		return ""
+	}
+	return fmt.Sprintf("The background service will use %s. Keep it there or run connect from the standard installation at %s.", self, standard)
+}
+
 func enableAutostart() error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if warning := autostartWarning(self); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
+	var unit string
+	if runtime.GOOS == "linux" {
+		unit, err = linuxService(self, folder("run.log"))
+		if err != nil {
+			return err
+		}
 	}
 	disableAutostart()
 	switch runtime.GOOS {
@@ -71,7 +105,7 @@ func enableAutostart() error {
 		}
 		return err
 	case "linux":
-		if err := writeFile(autostartFile(), fmt.Sprintf(systemdUnit, self, folder("run.log"))); err != nil {
+		if err := writeFile(autostartFile(), unit); err != nil {
 			return err
 		}
 		return runBounded("systemctl", "--user", "enable", "--now", "federia")

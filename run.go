@@ -54,6 +54,11 @@ func start(limit context.Context, client, title, message string) error {
 	}
 	if client == "claude" {
 		since := time.Now()
+		defer func() {
+			if _, err := os.Lstat(folder("claude-wakes", filepath.Base(dir))); err == nil && sessionPID(dir) == 0 {
+				log.Printf("claude: waiting for a session PID for %s, keeping its place", dir)
+			}
+		}()
 		if _, err := output(limit, dir, "claude", claudeArguments(title, message)...); err != nil {
 			return err
 		}
@@ -180,31 +185,36 @@ func nameCodex(limit context.Context, dir, id, title string) (err error) {
 			err = fmt.Errorf("%w, %v\n%s", err, end, details.Bytes()[max(0, details.Len()-1000):])
 		}
 	}()
-	ask := json.NewEncoder(in)
-	for _, message := range []any{
-		map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]string{"name": "federia-cli", "version": version()}}},
-		map[string]any{"method": "initialized"},
-		map[string]any{"id": 2, "method": "thread/name/set", "params": map[string]string{"threadId": id, "name": title}},
-	} {
-		if err := ask.Encode(message); err != nil {
+	ask, answers := json.NewEncoder(in), json.NewDecoder(out)
+	request := func(id int, method string, params any) error {
+		if err := ask.Encode(map[string]any{"id": id, "method": method, "params": params}); err != nil {
 			return err
 		}
-	}
-	for answers := json.NewDecoder(out); ; {
-		var answer struct {
-			ID    int
-			Error json.RawMessage
-		}
-		if err := answers.Decode(&answer); err != nil {
-			return cmp.Or(limit.Err(), err)
-		}
-		if answer.Error != nil {
-			return fmt.Errorf("%s", answer.Error)
-		}
-		if answer.ID == 2 {
+		for {
+			var answer struct {
+				ID    int
+				Error json.RawMessage
+			}
+			if err := answers.Decode(&answer); err != nil {
+				return cmp.Or(limit.Err(), err)
+			}
+			if answer.ID != id { // notifications can arrive between replies
+				continue
+			}
+			if answer.Error != nil {
+				return fmt.Errorf("%s", answer.Error)
+			}
 			return nil
 		}
 	}
+	info := map[string]string{"name": "federia-cli", "version": version()}
+	if err := request(1, "initialize", map[string]any{"clientInfo": info}); err != nil {
+		return err
+	}
+	if err := ask.Encode(map[string]string{"method": "initialized"}); err != nil {
+		return err
+	}
+	return request(2, "thread/name/set", map[string]string{"threadId": id, "name": title})
 }
 
 // claudeArguments starts Claude Code in the background, with Remote Control: that is what lets your Claude app
@@ -262,7 +272,16 @@ func output(limit context.Context, dir, client string, args ...string) ([]byte, 
 	command.WaitDelay = time.Second
 	stdout, stderr := capture{limit: 1 << 20}, capture{limit: 1000}
 	command.Stdout, command.Stderr = &stdout, &stderr
+	launch := args[0] == "--bg" || args[0] == "exec"
+	if launch {
+		if err := recordStart(client, dir); err != nil {
+			return nil, err
+		}
+	}
 	if err := command.Run(); err != nil {
+		if launch && command.Process == nil {
+			_ = os.Remove(folder(client+"-wakes", filepath.Base(dir)))
+		}
 		details := stderr.data
 		if len(details) == 0 {
 			details = stdout.data[max(0, len(stdout.data)-stderr.limit):]
@@ -313,6 +332,8 @@ func runBackground() error {
 	}
 }
 
+var cleanBeforeRun = func() { cleanTaskFolders(false) }
+
 func run() error {
 	if err := checkFolder(); err != nil {
 		return errors.New("not connected yet, run: federia connect")
@@ -322,12 +343,20 @@ func run() error {
 		return err
 	}
 	defer lock.Close()
-	// Load only after taking over, since setup may have advanced while waiting.
+	// Cleanup can outlast the replacement listener's wait for this lock.
+	cleanBeforeRun()
+	// Start with the latest settings, including any changes made during cleanup.
 	settings, saved := load()
 	if len(settings.Agents) == 0 {
 		return errors.New("not connected yet, run: federia connect")
 	}
-	cleanTaskFolders(false)
+	seen := map[string]bool{}
+	for _, a := range settings.Agents {
+		if seen[a.Client] || (a.Client != "claude" && a.Client != "codex") {
+			return errors.New("invalid or duplicate agent in config.json")
+		}
+		seen[a.Client] = true
+	}
 	os.Setenv("PATH", settings.Path)
 	log.Printf("federia %s waits for tasks from %s", version(), settings.Server)
 
@@ -383,6 +412,9 @@ func (a agent) ready(server string) error {
 }
 
 func (a agent) poll(server string) error {
+	if ok, err := a.available(); !ok {
+		return err
+	}
 	var list struct {
 		Deliveries []struct {
 			ID   string `json:"delivery_id"`
@@ -397,7 +429,13 @@ func (a agent) poll(server string) error {
 		if !number.MatchString(d.ID) || !taskID.MatchString(d.Task) {
 			return errors.New("unexpected answer from the server")
 		}
+		if ok, err := a.available(); !ok {
+			return errors.Join(failed, err)
+		}
 		if err := a.wake(server, "deliveries/"+d.ID, d.Task); err != nil {
+			if errors.Is(err, errRefused) {
+				return err
+			}
 			failed = err // the server offers it again later, or withdrew it
 		}
 	}
@@ -427,7 +465,11 @@ func (a agent) wake(server, delivery, task string) error {
 		// The details stay in the local log. The server learns one of the reasons below, and the versions.
 		id["reason"] = reason(a.Client, err)
 		log.Printf("%s: did not start for task %s: %s: %v", a.Client, task, id["reason"], err)
-		return errors.Join(a.report(server, delivery+"/failed", id), a.ready(server))
+		reported := a.report(server, delivery+"/failed", id)
+		if errors.Is(reported, errRefused) {
+			return reported
+		}
+		return errors.Join(reported, a.ready(server))
 	}
 	log.Printf("%s: started for task %s %s", a.Client, task, id["problem"])
 	return a.report(server, delivery+"/dispatched", id)

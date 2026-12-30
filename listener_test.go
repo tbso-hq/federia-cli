@@ -50,6 +50,21 @@ func TestBackgroundListenerWaitsForPreviousInstance(t *testing.T) {
 		if err := os.WriteFile(folder("starting"), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
+		// Another pairing completes during cleanup. Its replacement gives up
+		// waiting for our lock, so this instance must use the new credentials.
+		cleanBeforeRun = func() {
+			settings, _ := load()
+			if len(settings.Agents) != 1 || settings.Agents[0].Token != "intermediate" {
+				t.Fatal("cleanup started too early")
+			}
+			settings.Agents[0].Token = "current"
+			if err := saveConfigAtomic(settings); err != nil {
+				t.Fatal(err)
+			}
+			if err := runBackground(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := runBackground(); err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +101,7 @@ func TestBackgroundListenerWaitsForPreviousInstance(t *testing.T) {
 		time.Sleep(pollPause)
 	}
 	time.Sleep(100 * time.Millisecond)
-	settings.Agents[0].Token = "current"
+	settings.Agents[0].Token = "intermediate"
 	if err := saveConfigAtomic(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +109,7 @@ func TestBackgroundListenerWaitsForPreviousInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	for !strings.Contains(server.all(), "deliveries Bearer current") {
-		if ctx.Err() != nil || strings.Contains(server.all(), "Bearer old") {
+		if ctx.Err() != nil || strings.Contains(server.all(), "Bearer old") || strings.Contains(server.all(), "Bearer intermediate") {
 			t.Fatal("expected a listener with the latest settings")
 		}
 		time.Sleep(pollPause)

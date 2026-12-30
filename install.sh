@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the Federia CLI for your user: downloads one program from this GitHub release,
-# checks its SHA-256 and copies it to ~/.local/bin. It starts nothing and changes no other file.
+# checks its SHA-256 and copies it to ~/.local/bin. An update refreshes the connected background service.
 set -eu
 
 version=unreleased # set by the release
@@ -18,17 +18,25 @@ case "$(uname -m)" in
 esac
 file="federia-$system-$arch"
 
-folder=$(mktemp -d)
+mkdir -p "$HOME/.local/bin"
+folder=$(mktemp -d "$HOME/.local/bin/.federia-install.XXXXXX")
 trap 'rm -rf "$folder"' EXIT
 cd "$folder"
-curl -fsSLO "$release/$file"
-curl -fsSLO "$release/SHA256SUMS"
+curl --proto '=https' --proto-redir '=https' -fsSLO "$release/$file"
+curl --proto '=https' --proto-redir '=https' -fsSLO "$release/SHA256SUMS"
 grep " $file\$" SHA256SUMS > expected
 if command -v sha256sum > /dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
 
 chmod 755 "$file"
-mkdir -p "$HOME/.local/bin"
-mv "$file" "$HOME/.local/bin/federia"
-echo "Installed $HOME/.local/bin/federia ($version). Next, run:"
-echo
-echo '~/.local/bin/federia connect'
+mv -f "$file" "$HOME/.local/bin/federia"
+echo "Installed $HOME/.local/bin/federia ($version)."
+if [ ! -f "$HOME/.federia/config.json" ]; then
+  echo 'Next, run ~/.local/bin/federia connect'
+elif [ "$system" = linux ]; then
+  systemctl --user try-restart federia || echo 'To use the update, restart Federia or sign out and back in.' >&2
+else
+  service="gui/$(id -u)/ai.federia.cli"
+  if launchctl print "$service" >/dev/null 2>&1; then
+    launchctl kickstart -k "$service" || echo 'To use the update, sign out and back in.' >&2
+  fi
+fi

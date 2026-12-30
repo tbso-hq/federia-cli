@@ -78,6 +78,8 @@ func sessionPID(dir string) int {
 	return int(pid)
 }
 
+var taskName = regexp.MustCompile(`^task-[0-9]+$`)
+
 // A running Claude process or an open Windows working directory can outlive
 // disconnect. Leave those folders in place and retry on the next run.
 func cleanTaskFolders(disconnect bool) (deferred bool) {
@@ -85,9 +87,8 @@ func cleanTaskFolders(disconnect bool) (deferred bool) {
 		return false
 	}
 	entries, _ := os.ReadDir(folder("tasks"))
-	task := regexp.MustCompile(`^task-[0-9]+$`)
 	for _, entry := range entries {
-		if !entry.IsDir() || !task.MatchString(entry.Name()) {
+		if !entry.IsDir() || !taskName.MatchString(entry.Name()) {
 			continue
 		}
 		dir := folder("tasks", entry.Name())
@@ -109,6 +110,9 @@ func cleanTaskFolders(disconnect bool) (deferred bool) {
 			continue
 		}
 		if os.RemoveAll(dir) == nil {
+			if info, err := os.Lstat(folder("claude-wakes")); err == nil && info.IsDir() {
+				_ = os.Remove(folder("claude-wakes", entry.Name()))
+			}
 			_ = os.Remove(dir + ".pid")
 			_ = os.Remove(dir + ".pending")
 		}
