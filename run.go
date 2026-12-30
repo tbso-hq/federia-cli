@@ -286,11 +286,27 @@ var openLink = func(address string) error {
 	return exec.Command("xdg-open", address).Run()
 }
 
+var errBusy = errors.New("connection settings are busy, try again")
+var errRunning = errors.New("federia run is already running. Stop the background service before running it here")
+
+func lockRun(path string) (*os.File, error) {
+	file, err := tryLock(path)
+	if errors.Is(err, errBusy) {
+		return nil, errRunning
+	}
+	return file, err
+}
+
 func run() error {
 	settings, saved := load()
 	if len(settings.Agents) == 0 {
 		return errors.New("not connected yet, run: federia connect")
 	}
+	lock, err := lockRun(folder("run.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	cleanTaskFolders(false)
 	os.Setenv("PATH", settings.Path)
 	log.Printf("federia %s waits for tasks from %s", version(), settings.Server)

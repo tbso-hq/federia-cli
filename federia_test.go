@@ -634,6 +634,47 @@ func TestConnectRefusesPlainHTTP(t *testing.T) {
 	}
 }
 
+func TestRunExcludesOtherProcesses(t *testing.T) {
+	if os.Getenv("TEST_RUN_INSTANCE") != "" {
+		if err := run(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	tempHome(t)
+	bin := fakeAgents(t, "claude")
+	server := newServer(t)
+	server.deliveries = 0
+	if err := saveConfigAtomic(config{Server: server.URL, Path: bin, Agents: []agent{{"claude", "secret"}}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_RUN_INSTANCE", "1")
+	instance := func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunExcludesOtherProcesses$")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	first := instance(ctx)
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = first.Wait()
+	}()
+	for !strings.Contains(server.all(), "deliveries") {
+		if ctx.Err() != nil {
+			t.Fatal("first process did not poll")
+		}
+		time.Sleep(pollPause)
+	}
+	check, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if out, err := instance(check).CombinedOutput(); err == nil || !strings.Contains(string(out), "already running") {
+		t.Fatalf("second run: %v, %s", err, out)
+	}
+}
+
 func TestRunWaitsForTasksAndEndsOnDisconnect(t *testing.T) {
 	tempHome(t)
 	bin, server := fakeAgents(t, "claude", "codex"), newServer(t)
