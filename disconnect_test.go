@@ -335,3 +335,32 @@ func TestApprovalCannotLockSettings(t *testing.T) {
 		t.Fatal("new credentials were lost without revocation")
 	}
 }
+
+func TestDisconnectAfterMCPAdd(t *testing.T) {
+	for _, failure := range []string{"add", "login"} {
+		t.Run(failure, func(t *testing.T) {
+			log := cleanupPrograms(t)
+			t.Setenv("FAIL_STEP", failure)
+			script := `#!/bin/sh
+echo "$*" >> "$ORDER"
+if [ "$2" = "$FAIL_STEP" ]; then exit 1; fi
+if [ "$2" = "remove" ] && [ -f "$HOME/.federia/config.json" ]; then exit 1; fi
+`
+			if err := os.WriteFile(filepath.Join(filepath.Dir(log), "claude"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			server := newServer(t)
+			if err := pair(server.URL, []string{"claude"}); err == nil {
+				t.Fatal("expected interrupted MCP setup")
+			}
+			if err := disconnect(); err != nil {
+				t.Fatal(err)
+			}
+			calls, _ := os.ReadFile(log)
+			removed := strings.Contains(string(calls), "mcp logout federia") && strings.Count(string(calls), "mcp remove federia") == 2
+			if removed != (failure == "login") || !strings.Contains(server.all(), "DELETE connection Bearer token-claude") {
+				t.Errorf("cleanup must match successful MCP add, got %s", calls)
+			}
+		})
+	}
+}

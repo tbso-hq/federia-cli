@@ -44,7 +44,7 @@ type config struct {
 	Path         string   `json:"path"` // your PATH, so that the background service finds claude and codex
 	Agents       []agent  `json:"agents"`
 	PendingSetup []agent  `json:"pending_setup,omitempty"` // saved for disconnect, never used by run
-	PendingMCP   []string `json:"pending_mcp,omitempty"`   // clients whose MCP setup has started
+	PendingMCP   []string `json:"pending_mcp,omitempty"`   // MCP entries installed before setup finished
 }
 
 type agent struct {
@@ -349,25 +349,27 @@ func pair(server string, clients []string) error {
 				return fmt.Errorf("%s could not sign in (%w), run the command again", a.Provider, err)
 			}
 		}
-		if err := beginMCP(server, agent{a.Provider, a.Token}); err != nil {
+		pending := agent{a.Provider, a.Token}
+		if err := prepareMCP(server, pending); err != nil {
 			return err
 		}
 		switch a.Provider {
 		case "claude":
-			_ = removeServer("claude", engine("claude")) // from an earlier connect
 			err = interactive("claude", "mcp", "add", "--scope", "user", "--transport", "http", "federia", a.Address)
 			if err == nil {
+				if err := rememberMCP(server, pending); err != nil {
+					return err
+				}
 				err = interactive("claude", "mcp", "login", "federia")
 			}
 		case "codex":
-			_ = removeServer("codex", engine("codex"))
 			// Also signs in. The ChatGPT app reads its sign-ins from this storage.
 			err = interactive("codex", "-c", "features.secret_auth_storage=true", "mcp", "add", "federia", "--url", a.Address)
 		}
 		if err != nil {
 			return fmt.Errorf("%s did not connect to Federia (%w), run the command again", a.Provider, err)
 		}
-		if err := activateAgent(server, agent{a.Provider, a.Token}); err != nil {
+		if err := activateAgent(server, pending); err != nil {
 			return err
 		}
 	}
@@ -428,8 +430,24 @@ func savePending(server string, clients []string, agents []pairedAgent, approval
 	return restartAfterSave(settings)
 }
 
-// A pending credential alone does not mean this CLI has touched the MCP entry.
-func beginMCP(server string, pending agent) error {
+// Do not replace a client entry if sign-in outlasted disconnect.
+func prepareMCP(server string, pending agent) error {
+	lock, err := lockSettings()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	settings, _, err := loadStrict()
+	if err != nil || settings.Server != server || !slices.Contains(settings.PendingSetup, pending) {
+		return errChanged
+	}
+	_ = removeServer(pending.Client, engine(pending.Client)) // an earlier connect, if any
+	return nil
+}
+
+// Claude adds the MCP entry before its separate login. Only a successful add
+// makes a new entry ours to clean up if the user cancels that login.
+func rememberMCP(server string, pending agent) error {
 	lock, err := lockSettings()
 	if err != nil {
 		return err
