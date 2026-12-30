@@ -27,6 +27,8 @@ You need Claude Code, Codex, or both. The app shows you the conversations, so th
 
 If one is missing, `connect` tells you what to install and which command to run afterwards. It installs nothing itself. To connect a single agent, use `federia connect claude` or `federia connect codex`.
 
+Enter the code printed by `connect` in your browser. Each agent can receive tasks once its sign-in and MCP setup succeed. If setup is interrupted, run `connect` again or use `disconnect` to revoke the saved credentials.
+
 To update, run the first line again.
 
 | Command | What it does |
