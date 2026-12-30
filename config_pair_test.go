@@ -27,6 +27,7 @@ func approvalServer(t *testing.T, poll http.HandlerFunc) string {
 		fmt.Fprint(w, `{"code":"ABC-234","secret":"test"}`)
 	})
 	mux.HandleFunc("/v1/bridge/mac-requests/poll", poll)
+	mux.HandleFunc("DELETE /v1/bridge/connection", poll)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server.URL
@@ -69,29 +70,46 @@ func TestPairRetriesTemporaryFailures(t *testing.T) {
 
 func TestPairRequiresCompleteAnswer(t *testing.T) {
 	const first = `{"provider":"claude","token":"a","mcp_url":"SERVER/mcp/machine/a"}`
-	for _, answer := range []string{
-		`{}`,
-		`{"status":"unknown\u001b"}`,
-		`{"status":"connected"}`,
-		`{"status":"connected","agents":[` + first + `,` + first + `]}`,
-		`{"status":"connected","agents":[` + first + `,{"provider":"codex","token":"","mcp_url":"SERVER/mcp/machine/b"}]}`,
-		`{"status":"connected","agents":[` + first + `,{"provider":"codex","token":"b","mcp_url":"invalid"}]}`,
+	for _, test := range []struct {
+		answer string
+		revoke []string
+	}{
+		{`{}`, nil},
+		{`{"status":"unknown\u001b"}`, nil},
+		{`{"status":"connected"}`, nil},
+		{`{"status":"connected","agents":[` + first + `]}`, []string{"a"}},
+		{`{"status":"connected","agents":[` + first + `,` + first + `]}`, []string{"a"}},
+		{`{"status":"connected","agents":[` + first + `,{"provider":"codex","token":"","mcp_url":"SERVER/mcp/machine/b"}]}`, []string{"a"}},
+		{`{"status":"connected","agents":[` + first + `,{"provider":"codex","token":"b","mcp_url":"https://elsewhere.example/mcp/machine/b"}]}`, []string{"a", "b"}},
+		{`{"status":"connected","agents":[{"provider":"other","token":"x"},{"provider":"codex","token":"bad token"},` +
+			strings.Repeat(first+",", 200) + `{"provider":"codex","token":"b"},{"provider":"codex","token":"c"}]}`, []string{"a", "b"}},
 	} {
 		bin := fakeAgents(t, "claude", "codex")
-		var count atomic.Int32
+		var count, revoked atomic.Int32
 		server := approvalServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "DELETE" {
+				i := int(revoked.Add(1)) - 1
+				if i >= len(test.revoke) || r.Header.Get("Authorization") != "Bearer "+test.revoke[i] {
+					t.Error("unexpected credential revoked")
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			switch count.Add(1) {
 			case 1:
 				fmt.Fprint(w, `{"status":"pending"}`)
 			case 2:
-				fmt.Fprint(w, strings.ReplaceAll(answer, "SERVER", "http://"+r.Host))
+				fmt.Fprint(w, strings.ReplaceAll(test.answer, "SERVER", "http://"+r.Host))
 			default:
 				w.WriteHeader(400)
 			}
 		})
 		err := pair(server, []string{"claude", "codex"})
 		if _, saved := load(); err == nil || err.Error() != "unexpected answer from the server" || saved != nil || started(bin) != "" || count.Load() != 2 {
-			t.Errorf("expected rejection before setup for %s, got %v", answer, err)
+			t.Errorf("expected rejection before setup, got %v", err)
+		}
+		if got := int(revoked.Load()); got != len(test.revoke) {
+			t.Errorf("revoked %d credentials, want %d", got, len(test.revoke))
 		}
 	}
 }

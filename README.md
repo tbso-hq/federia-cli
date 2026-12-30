@@ -27,7 +27,7 @@ You need Claude Code, Codex, or both. The app shows you the conversations, so th
 
 If one is missing, `connect` tells you what to install and which command to run afterwards. It installs nothing itself. To connect a single agent, use `federia connect claude` or `federia connect codex`.
 
-Enter the code printed by `connect` in your browser. Each agent can receive tasks once its sign-in and MCP setup succeed. If setup is interrupted, run `connect` again or use `disconnect` to revoke the saved credentials.
+Enter the code printed by `connect` in your browser. Each agent can receive tasks once its sign-in and MCP setup succeed. If setup is interrupted, run `connect` again or use `disconnect` to revoke the saved credentials. Disconnect first if you need to switch to a different Federia server.
 
 To update, run the first line again.
 
@@ -35,7 +35,13 @@ To update, run the first line again.
 | --- | --- |
 | `federia connect` | Opens a page in your browser where you approve this computer, adds Federia to Claude Code and Codex with their own `mcp add` command, then waits for tasks in the background |
 | `federia run` | Waits for tasks in this terminal instead |
-| `federia disconnect` | Removes the connection and temporary task files. The program itself and any old `~/Federia` files stay |
+| `federia disconnect` | Requests immediate revocation of wake and MCP access, clears local connection settings and signs the connected clients out of Federia. Existing conversations stay open |
+
+Save any task files you want to keep before disconnecting. The CLI asks the service manager to stop automatic startup, requests revocation for each saved connection, then removes its local credentials and log even if the server is unreachable. Tracked active task folders and folders held open on Windows stay until a later `run` after the sessions close. It asks Claude Code and Codex to log out of Federia before removing their Federia MCP entries. The CLI program, your app sign-ins and any old `~/Federia` files stay. Open conversations can continue working with other tools. Stop them in the app if needed.
+
+Disconnect also cancels a connection still awaiting approval on this computer. If credentials arrive after cancellation, the CLI requests their revocation. Clients whose initial sign-in stopped before MCP setup keep their existing entries.
+
+If a step fails or the local connection record is missing or damaged, the command exits with an error. Check Agents in Federia to revoke any remaining access and check the MCP settings in each client. Without a local record, the CLI leaves client entries alone. If `~/.federia` is a symbolic link, the CLI leaves it and its target untouched.
 
 ## Before you install: what a woken agent can do
 
@@ -64,7 +70,7 @@ It talks to one address, the Federia server you connected, and to nothing else. 
 | Versions of this program and of the agent, and the system, such as `darwin/arm64` | When it starts, and after a failure |
 | "Tell me when a task arrives", with a token | One request per agent stays open, and is renewed every 5 minutes. Nothing connects to your computer from outside |
 | "Received", then "started", "started but not shown" or a reason from the list below | For each task |
-| "Disconnected" | When you run `federia disconnect` |
+| A revocation request per saved token | When you run `federia disconnect` or new credentials cannot be saved |
 
 When an agent does not start, Federia receives one of these words, to tell you what to do: `not_installed`, `signed_out`, `app_failed`, `timed_out`, `open_failed`. That is the whole list.
 

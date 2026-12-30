@@ -277,13 +277,13 @@ var openLink = func(address string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		if strings.HasPrefix(address, "http") {
-			return exec.Command("open", address).Run()
+			return runBounded("open", address)
 		}
-		return exec.Command("open", "-g", address).Run()
+		return runBounded("open", "-g", address)
 	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", address).Run()
+		return runBounded("rundll32", "url.dll,FileProtocolHandler", address)
 	}
-	return exec.Command("xdg-open", address).Run()
+	return runBounded("xdg-open", address)
 }
 
 var errBusy = errors.New("connection settings are busy, try again")

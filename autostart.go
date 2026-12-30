@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,8 +61,9 @@ func enableAutostart() error {
 		if err := writeFile(autostartFile(), fmt.Sprintf(launchAgent, escape(self), escape(folder("run.log")))); err != nil {
 			return err
 		}
-		for range 20 { // macOS refuses while it still unloads an earlier service
-			err = exec.Command("launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), autostartFile()).Run()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) { // macOS refuses while it still unloads an earlier service
+			err = runBounded("launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), autostartFile())
 			if err == nil {
 				break
 			}
@@ -71,26 +74,60 @@ func enableAutostart() error {
 		if err := writeFile(autostartFile(), fmt.Sprintf(systemdUnit, self, folder("run.log"))); err != nil {
 			return err
 		}
-		return exec.Command("systemctl", "--user", "enable", "--now", "federia").Run()
+		return runBounded("systemctl", "--user", "enable", "--now", "federia")
 	case "windows":
 		// savePairing already started the listener for this session.
-		return exec.Command("reg", "add", windowsKey, "/v", "Federia", "/d", `"`+self+`" start`, "/f").Run()
+		return runBounded("reg", "add", windowsKey, "/v", "Federia", "/d", `"`+self+`" start`, "/f")
 	}
 	return fmt.Errorf("no background service on %s", runtime.GOOS)
 }
 
-// disableAutostart ignores errors: there may be nothing to remove.
-func disableAutostart() {
-	switch runtime.GOOS {
+func disableAutostart() error { return disableStartupEntry(runtime.GOOS, windowsEntryMissing) }
+
+// A cancelled first connection may never have registered a startup entry.
+// Confirm absence after a failed removal, within the same time budget.
+func disableStartupEntry(system string, missing func() bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var err error
+	switch system {
 	case "darwin":
-		_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/ai.federia.cli", os.Getuid())).Run()
-		_ = os.Remove(autostartFile())
+		err = exec.CommandContext(ctx, "launchctl", "bootout", fmt.Sprintf("gui/%d/ai.federia.cli", os.Getuid())).Run()
+		if failedRemoval(err) {
+			listing := startupOutput(ctx, "launchctl", "list")
+			if strings.HasPrefix(listing, "PID\tStatus\tLabel\n") && !strings.Contains(listing, "ai.federia.cli") {
+				err = nil
+			}
+		}
 	case "linux":
-		_ = exec.Command("systemctl", "--user", "disable", "--now", "federia").Run()
-		_ = os.Remove(autostartFile())
+		err = runBounded("systemctl", "--user", "disable", "--now", "federia")
 	case "windows":
-		_ = exec.Command("reg", "delete", windowsKey, "/v", "Federia", "/f").Run()
+		err = exec.CommandContext(ctx, "reg", "delete", windowsKey, "/v", "Federia", "/f").Run()
+		if failedRemoval(err) && missing() {
+			return nil
+		}
+		return err
 	}
+	if removeErr := os.Remove(autostartFile()); removeErr != nil && !os.IsNotExist(removeErr) {
+		return errors.Join(err, removeErr)
+	}
+	return err
+}
+
+func failedRemoval(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() > 0
+}
+
+func startupOutput(ctx context.Context, program string, args ...string) string {
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.WaitDelay = time.Second
+	out := capture{limit: 1 << 20}
+	cmd.Stdout = &out
+	if cmd.Run() != nil || len(out.data) == out.limit {
+		return ""
+	}
+	return string(out.data)
 }
 
 func writeFile(path, text string) error {
