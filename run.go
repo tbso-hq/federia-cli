@@ -41,23 +41,27 @@ var (
 	nameLimit  = 5 * time.Second
 )
 
-// start opens a new conversation for one message, in ~/Federia, with the rights you give the agent every day:
+// start opens a new conversation for one message, in a fresh folder, with the rights you give the agent every day:
 // it asks you in its app before anything you have not allowed. The title only names the conversation.
 func start(limit context.Context, client, title, message string) error {
 	if !signedIn(client) { // Claude Code would open a conversation that can do nothing
 		return errors.New("signed out")
 	}
+	dir, err := newTaskFolder()
+	if err != nil {
+		return err
+	}
 	if client == "claude" {
 		since := time.Now()
-		if _, err := output(limit, "claude", claudeArguments(title, message)...); err != nil {
+		if _, err := output(limit, dir, "claude", claudeArguments(title, message)...); err != nil {
 			return err
 		}
-		return showClaude(title, since)
+		return showClaude(dir, title, since)
 	}
 	// Codex creates the conversation, then the ChatGPT app runs the message, where you can see it and answer.
 	// This first turn does not start your notify program, which macOS would ask you to let federia control. It does not
 	// call Federia either: Codex keeps the app's sign-in apart, so the call would be refused.
-	events, err := output(limit, "codex", "exec", "-c", "notify=[]", "-c", "mcp_servers.federia.enabled=false", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
+	events, err := output(limit, dir, "codex", "exec", "-c", "notify=[]", "-c", "mcp_servers.federia.enabled=false", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
 	if err != nil {
 		return err
 	}
@@ -66,10 +70,10 @@ func start(limit context.Context, client, title, message string) error {
 		return errors.New("codex created no conversation")
 	}
 	id := string(thread[1])
-	if _, err := output(limit, "codex", "queue", "--thread", id, "--message", message); err != nil {
+	if _, err := output(limit, dir, "codex", "queue", "--thread", id, "--message", message); err != nil {
 		return err
 	}
-	if err := nameCodex(limit, id, title); err != nil { // the task matters more than its name
+	if err := nameCodex(limit, dir, id, title); err != nil { // the task matters more than its name
 		log.Printf("codex: could not name the conversation: %v", err)
 	}
 	if err := openLink("codex://threads/wake/" + id); err != nil {
@@ -91,12 +95,12 @@ func start(limit context.Context, client, title, message string) error {
 
 // nameCodex names the conversation, which the app would call "Reply OK to..." after its first message. No codex command
 // does it: its app server does, and stops when its input closes.
-func nameCodex(limit context.Context, id, title string) (err error) {
+func nameCodex(limit context.Context, dir, id, title string) (err error) {
 	limit, cancel := context.WithTimeout(limit, nameLimit)
 	defer cancel()
 	command := exec.CommandContext(limit, engine("codex"), "app-server")
 	var details bytes.Buffer
-	command.Dir, command.WaitDelay, command.Stderr = workFolder(), time.Second, &details
+	command.Dir, command.WaitDelay, command.Stderr = dir, time.Second, &details
 	in, err := command.StdinPipe()
 	if err != nil {
 		return err
@@ -144,22 +148,30 @@ func nameCodex(limit context.Context, id, title string) (err error) {
 // claudeArguments starts Claude Code in the background, with Remote Control: that is what lets your Claude app
 // show the conversation and its questions. Only the Federia tools are allowed in advance.
 func claudeArguments(title, message string) []string {
-	return []string{"--bg", "--name", title, "--remote-control", title, "--allowedTools", "mcp__federia", "--", message}
+	return []string{"--bg", "--name", title, "--setting-sources", "user", "--remote-control", title, "--allowedTools", "mcp__federia", "--", message}
 }
 
 // showClaude opens the conversation in your Claude app. Claude Code writes its address in a file per running session.
-func showClaude(title string, since time.Time) error {
+func showClaude(dir, title string, since time.Time) error {
 	for end := time.Now().Add(showLimit); time.Now().Before(end); time.Sleep(pollPause / 4) {
 		files, _ := filepath.Glob(filepath.Join(filepath.Dir(folder()), ".claude", "sessions", "*.json"))
 		for _, file := range files {
 			var session struct {
+				PID             int
+				Cwd             string
 				Name            string
 				StartedAt       int64
 				BridgeSessionID string
 			}
 			text, _ := os.ReadFile(file)
-			_ = json.Unmarshal(text, &session)
-			if session.Name == title && session.StartedAt >= since.UnixMilli() && link.MatchString(session.BridgeSessionID) {
+			if json.Unmarshal(text, &session) != nil {
+				continue
+			}
+			if session.Name != title || session.StartedAt < since.UnixMilli() || (session.Cwd != "" && session.Cwd != dir) {
+				continue
+			}
+			trackSession(dir, session.Cwd, session.PID)
+			if link.MatchString(session.BridgeSessionID) {
 				if openLink("claude://claude.ai/code/"+session.BridgeSessionID) == nil {
 					return nil
 				}
@@ -169,9 +181,9 @@ func showClaude(title string, since time.Time) error {
 	return errHidden
 }
 
-func output(limit context.Context, client string, args ...string) ([]byte, error) {
+func output(limit context.Context, dir, client string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(limit, engine(client), args...)
-	command.Dir = workFolder()
+	command.Dir = dir
 	command.WaitDelay = time.Second
 	out, err := command.CombinedOutput()
 	if err != nil {
@@ -199,6 +211,7 @@ func run() error {
 	if len(settings.Agents) == 0 {
 		return errors.New("not connected yet, run: federia connect")
 	}
+	cleanTaskFolders()
 	os.Setenv("PATH", settings.Path)
 	log.Printf("federia %s waits for tasks from %s", version(), settings.Server)
 
@@ -243,7 +256,7 @@ func (a agent) wait(server string) {
 func (a agent) ready(server string) error {
 	limit, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	text, _ := output(limit, a.Client, "--version")
+	text, _ := output(limit, folder(), a.Client, "--version")
 	return call(server, a.Token, "POST", "ready", map[string]string{
 		"cli": version(), "system": runtime.GOOS + "/" + runtime.GOARCH, "agent": regexp.MustCompile(`\d+\.\d+\.\d+`).FindString(string(text)),
 	}, nil)

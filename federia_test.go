@@ -42,6 +42,7 @@ func TestMain(m *testing.M) {
 		folder = filepath.Dir(self)
 	}
 	line := name + " " + strings.Join(os.Args[1:], " ")
+	recordWorkingFolder(folder, name)
 	if os.Args[1] == "--version" {
 		fmt.Println(name + " 1.2.3 (test)")
 		os.Exit(0)
@@ -170,6 +171,9 @@ func (s *fakeServer) all() string {
 	return strings.Join(s.calls, "\n")
 }
 
+// Older versions launched all agents here.
+func workFolder() string { return filepath.Join(filepath.Dir(folder()), "Federia") }
+
 func tempHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -203,7 +207,7 @@ func TestATaskStartsClaudeWithTheFixedPrompt(t *testing.T) {
 	if *opened != "claude://claude.ai/code/session_01New" || strings.Contains(server.all(), "not_shown") {
 		t.Errorf("opened %q, calls:\n%s", *opened, server.all())
 	}
-	want := "claude auth status\nclaude --bg --name " + title + " --remote-control " + title + " --allowedTools mcp__federia -- " + fmt.Sprintf(prompt, testTask) + "\n"
+	want := "claude auth status\nclaude --bg --name " + title + " --setting-sources user --remote-control " + title + " --allowedTools mcp__federia -- " + fmt.Sprintf(prompt, testTask) + "\n"
 	if got := started(bin); got != want {
 		t.Errorf("started\n%s\nwant\n%s", got, want)
 	}
@@ -572,11 +576,30 @@ func TestRunWaitsForTasksAndEndsOnDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeApp(t, fmt.Sprintf(prompt, testTask))
+	for _, entry := range []string{"task-111", "task-222", "task-333"} {
+		if err := writeFile(folder("tasks", entry, "notes"), "draft"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeFile(folder("tasks", "task-111.pid"), "2147483647\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(folder("tasks", "task-222.pid"), fmt.Sprintln(os.Getpid())); err != nil {
+		t.Fatal(err)
+	}
 	ended := make(chan error, 1)
 	go func() { ended <- run() }()
 	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(server.all(), "dispatched"); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("no task was started:\n%s\n%s", server.all(), started(bin))
+		}
+	}
+	if _, err := os.Stat(folder("tasks", "task-111")); !os.IsNotExist(err) {
+		t.Error("dead session left behind")
+	}
+	for _, entry := range []string{"task-222", "task-333"} {
+		if _, err := os.Stat(folder("tasks", entry, "notes")); err != nil {
+			t.Error(err)
 		}
 	}
 	if err := forget(); err != nil {

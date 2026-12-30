@@ -19,6 +19,10 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 
 `~/.federia/config.json` holds one token per agent. It lists the IDs of tasks waiting for that agent and reports whether the agent started, and that you disconnected. Claude Code and Codex keep their own Federia sign-in, which this program never sees. `federia disconnect` deletes the tokens. Removing the agent in Federia revokes them.
 
+## Working folders
+
+Each task and the Claude connection check get a fresh working folder under `~/.federia/tasks/`. Claude uses `--setting-sources user` to skip project and local settings. Separate folders prevent reuse of previous task files as project instructions. They do not restrict access to other files your agent can read. At startup, `run` removes folders for confirmed dead Claude processes. `disconnect` removes the entire task directory and leaves the old `~/Federia` folder alone.
+
 ## The remaining risk
 
 A woken agent works with your files, your connectors and your own permission settings. Someone who can give it a task in Federia can make it read that task without you, and the text can try to mislead it, as any web page or email can. Your permission settings are the protection: the agent asks you wherever they make it ask, and waits. If they allow a lot without asking, tighten them before you connect. Only people in the spaces where you gave the agent access can do this.
