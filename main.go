@@ -381,23 +381,32 @@ func pair(server string, clients []string) error {
 }
 
 func savePending(server string, clients []string, agents []pairedAgent, approval string) error {
+	// A malformed reply may still contain issued credentials. Only contact the
+	// requested server and bound cleanup even if it returned extra agents.
+	revoke := func(cause error) error {
+		var tokens []string
+		for _, a := range agents {
+			if !slices.Contains(clients, a.Provider) || !bridgeToken.MatchString(a.Token) || slices.Contains(tokens, a.Token) {
+				continue
+			}
+			tokens = append(tokens, a.Token)
+			cause = errors.Join(cause, revokeConnection(server, agent{a.Provider, a.Token}))
+			if len(tokens) == 2 {
+				break
+			}
+		}
+		return cause
+	}
 	address := regexp.MustCompile(`^` + regexp.QuoteMeta(server) + `/mcp/machine/[A-Za-z0-9_-]+$`)
 	if len(agents) != len(clients) {
-		return errUnexpectedAnswer
+		return revoke(errUnexpectedAnswer)
 	}
 	seen := map[string]bool{}
 	for _, a := range agents {
 		if !slices.Contains(clients, a.Provider) || seen[a.Provider] || !bridgeToken.MatchString(a.Token) || !address.MatchString(a.Address) {
-			return errUnexpectedAnswer
+			return revoke(errUnexpectedAnswer)
 		}
 		seen[a.Provider] = true
-	}
-	// If disconnect won the race or the record cannot be saved, avoid orphaning new credentials.
-	revoke := func(cause error) error {
-		for _, a := range agents {
-			cause = errors.Join(cause, revokeConnection(server, agent{a.Provider, a.Token}))
-		}
-		return cause
 	}
 	lock, err := lockSettings()
 	if err != nil {
