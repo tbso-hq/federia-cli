@@ -364,3 +364,91 @@ if [ "$2" = "remove" ] && [ -f "$HOME/.federia/config.json" ]; then exit 1; fi
 		})
 	}
 }
+
+func TestApprovalPreservesAnotherServer(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	old, next := newServer(t), newServer(t)
+	if err := saveConfigAtomic(config{Server: old.URL, Agents: []agent{{"claude", "old"}}}); err != nil {
+		t.Fatal(err)
+	}
+	err := pair(next.URL, []string{"claude"})
+	settings, _ := load()
+	if err == nil || !strings.Contains(err.Error(), "disconnect") || next.all() != "" ||
+		settings.Server != old.URL || len(settings.Agents) != 1 || settings.Agents[0].Token != "old" {
+		t.Fatal("server switch overwrote an existing connection")
+	}
+}
+
+func TestDisconnectLegacyPending(t *testing.T) {
+	log := cleanupPrograms(t)
+	server := newServer(t)
+	raw := `{"server":"` + server.URL + `","pending_setup":[{"client":"claude","token":"old"}]}`
+	if err := os.WriteFile(folder("config.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := disconnect()
+	calls, _ := os.ReadFile(log)
+	if err == nil || !strings.Contains(err.Error(), "MCP") || strings.Contains(string(calls), "mcp") || !strings.Contains(server.all(), "DELETE connection Bearer old") {
+		t.Fatal("expected revocation and an explicit MCP warning when ownership is unknown")
+	}
+}
+
+func TestDisconnectWhileMCPRuns(t *testing.T) {
+	for _, step := range []string{"add", "login"} {
+		t.Run(step, func(t *testing.T) {
+			log := cleanupPrograms(t)
+			bin := filepath.Dir(log)
+			t.Setenv("SLOW_STEP", step)
+			script := `#!/bin/sh
+if [ "$2" = "$SLOW_STEP" ]; then
+  echo wait > "$ORDER.busy"
+  while [ ! -f "$ORDER.finish" ]; do /bin/sleep 0.02; done
+  echo configured > "$ORDER.entry"
+elif [ "$2" = remove ]; then
+  /bin/rm -f "$ORDER.entry"
+fi
+`
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			server := newServer(t)
+			result := make(chan error, 1)
+			go func() { result <- pair(server.URL, []string{"claude"}) }()
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(log + ".busy"); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if _, err := os.Stat(log + ".busy"); err != nil {
+				_ = os.WriteFile(log+".finish", nil, 0600)
+				t.Fatal(err)
+			}
+			err := disconnect()
+			if err := os.WriteFile(log+".finish", nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if setup := <-result; err != nil || setup == nil {
+				t.Fatalf("disconnect: %v, setup: %v", err, setup)
+			}
+			if _, err := os.Stat(log + ".entry"); !os.IsNotExist(err) {
+				t.Fatal("late MCP command restored the entry")
+			}
+		})
+	}
+}
+
+func TestLateCleanupPreservesNextPairing(t *testing.T) {
+	log := cleanupPrograms(t)
+	if err := saveConfigAtomic(config{Server: newServer(t).URL, Agents: []agent{{"claude", "current"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupLateMCP(folder(".approval-previous"), "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if calls, _ := os.ReadFile(log); len(calls) != 0 {
+		t.Fatal("removed a newer connection")
+	}
+}

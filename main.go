@@ -44,7 +44,7 @@ type config struct {
 	Path         string   `json:"path"` // your PATH, so that the background service finds claude and codex
 	Agents       []agent  `json:"agents"`
 	PendingSetup []agent  `json:"pending_setup,omitempty"` // saved for disconnect, never used by run
-	PendingMCP   []string `json:"pending_mcp,omitempty"`   // MCP entries installed before setup finished
+	PendingMCP   []string `json:"pending_mcp"`             // MCP entries installed before setup finished
 }
 
 type agent struct {
@@ -278,10 +278,13 @@ func pollApproval(ctx context.Context, server, secret string) ([]pairedAgent, er
 	}
 }
 
-func pairingConfig() (config, error) {
+func pairingConfig(server string) (config, error) {
 	settings, _, err := loadStrict()
 	if os.IsNotExist(err) || errors.Is(err, errLinkedConfig) {
 		return config{}, nil
+	}
+	if err == nil && settings.Server != server && len(settings.Agents)+len(settings.PendingSetup) > 0 {
+		return config{}, errors.New("already connected to another server, run federia disconnect first")
 	}
 	return settings, err
 }
@@ -298,7 +301,7 @@ func pair(server string, clients []string) error {
 	server = origin.Scheme + "://" + origin.Host
 
 	// Check the local record before the server replaces any credentials.
-	if _, err := pairingConfig(); err != nil {
+	if _, err := pairingConfig(server); err != nil {
 		return err
 	}
 	// Disconnect removes this empty file even if there is no config yet.
@@ -357,20 +360,20 @@ func pair(server string, clients []string) error {
 		case "claude":
 			err = interactive("claude", "mcp", "add", "--scope", "user", "--transport", "http", "federia", a.Address)
 			if err == nil {
-				if err := rememberMCP(server, pending); err != nil {
-					return err
+				err = rememberMCP(server, pending)
+				if err == nil {
+					err = interactive("claude", "mcp", "login", "federia")
 				}
-				err = interactive("claude", "mcp", "login", "federia")
 			}
 		case "codex":
 			// Also signs in. The ChatGPT app reads its sign-ins from this storage.
 			err = interactive("codex", "-c", "features.secret_auth_storage=true", "mcp", "add", "federia", "--url", a.Address)
 		}
-		if err != nil {
-			return fmt.Errorf("%s did not connect to Federia (%w), run the command again", a.Provider, err)
+		if err == nil {
+			err = activateAgent(server, pending)
 		}
-		if err := activateAgent(server, pending); err != nil {
-			return err
+		if err != nil {
+			return errors.Join(fmt.Errorf("%s did not connect to Federia (%w), run the command again", a.Provider, err), cleanupLateMCP(approval.Name(), a.Provider))
 		}
 	}
 
@@ -405,14 +408,14 @@ func savePending(server string, clients []string, agents []pairedAgent, approval
 		return revoke(errChanged)
 	}
 	// Another connection may have changed while the browser was open.
-	before, err := pairingConfig()
+	before, err := pairingConfig(server)
 	if err != nil {
 		return revoke(err)
 	}
-	settings := config{Server: server, Path: os.Getenv("PATH")}
+	settings := config{Server: server, Path: os.Getenv("PATH"), PendingMCP: []string{}}
 	if before.Server == server { // keep the agent that you connected earlier
 		replaced := func(a agent) bool { return slices.Contains(clients, a.Client) }
-		settings.PendingMCP = before.PendingMCP
+		settings.PendingMCP = append(settings.PendingMCP, before.PendingMCP...)
 		for _, a := range before.Agents {
 			if replaced(a) {
 				settings.PendingMCP = append(settings.PendingMCP, a.Client)
@@ -522,6 +525,42 @@ func revokeConnection(server string, a agent) error {
 	return nil
 }
 
+// A client can finish writing after disconnect has already removed its entry.
+// Never remove a newer pairing's entry, even if the old login just returned.
+func cleanupLateMCP(approval, name string) error {
+	lock, err := lockSettings()
+	if err != nil {
+		return fmt.Errorf("%w. Check the MCP entry in %s", err, apps[name].agent)
+	}
+	defer lock.Close()
+	if _, err := os.Lstat(approval); !os.IsNotExist(err) {
+		return nil
+	}
+	settings, _, err := loadStrict()
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, a := range slices.Concat(settings.Agents, settings.PendingSetup) {
+		if a.Client == name {
+			return nil
+		}
+	}
+	return logoutMCP(name, engine(name))
+}
+
+func logoutMCP(name, path string) error {
+	args := []string{"mcp", "logout", "federia"}
+	if name == "codex" {
+		args = append([]string{"-c", "features.secret_auth_storage=true"}, args...)
+	}
+	logoutErr := runBounded(path, args...)
+	removeErr := removeServer(name, path)
+	if logoutErr != nil || removeErr != nil {
+		return fmt.Errorf("could not confirm Federia logout and removal in %s. Check its MCP settings", apps[name].agent)
+	}
+	return nil
+}
+
 func disconnect() error {
 	lock, err := lockSettings()
 	if err != nil {
@@ -566,17 +605,14 @@ func disconnect() error {
 	}
 	for _, a := range installed {
 		if !slices.Contains(settings.Agents, a.agent) && !slices.Contains(settings.PendingMCP, a.Client) {
+			// Older pending records did not say whether an entry had been installed.
+			if settings.PendingMCP == nil {
+				problems = append(problems, fmt.Errorf("incomplete setup record. Check the Federia MCP entry in %s", apps[a.Client].agent))
+			}
 			continue
 		}
-		name, path := a.Client, a.program
-		args := []string{"mcp", "logout", "federia"}
-		if name == "codex" {
-			args = append([]string{"-c", "features.secret_auth_storage=true"}, args...)
-		}
-		logoutErr := runBounded(path, args...)
-		removeErr := removeServer(name, path)
-		if logoutErr != nil || removeErr != nil {
-			problems = append(problems, fmt.Errorf("could not confirm Federia logout and removal in %s. Check its MCP settings", apps[name].agent))
+		if err := logoutMCP(a.Client, a.program); err != nil {
+			problems = append(problems, err)
 		}
 	}
 	if len(problems) > 0 {
