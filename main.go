@@ -182,6 +182,14 @@ func connect(name, server string) error {
 	return nil
 }
 
+func pairingConfig() (config, error) {
+	settings, _, err := loadStrict()
+	if os.IsNotExist(err) || errors.Is(err, errLinkedConfig) {
+		return config{}, nil
+	}
+	return settings, err
+}
+
 // pair approves this computer in the browser, connects each agent and saves the config.
 func pair(server string, clients []string) error {
 	if server == "" {
@@ -193,6 +201,10 @@ func pair(server string, clients []string) error {
 	}
 	server = origin.Scheme + "://" + origin.Host
 
+	// Check the local record before the server replaces any credentials.
+	if _, err := pairingConfig(); err != nil {
+		return err
+	}
 	// You approve this computer in the browser, where you are signed in to Federia.
 	host, _ := os.Hostname()
 	machine, _, _ := strings.Cut(host, ".")
@@ -224,11 +236,16 @@ func pair(server string, clients []string) error {
 	}
 
 	// Claude Code and Codex add Federia and sign in with their own commands.
-	if err := os.MkdirAll(folder(), 0o700); err != nil {
+	if err := privateFolder(); err != nil {
+		return err
+	}
+	// Another connection may have changed while the browser was open.
+	before, err := pairingConfig()
+	if err != nil {
 		return err
 	}
 	settings := config{Server: server, Path: os.Getenv("PATH")}
-	if before, _ := load(); before.Server == server { // keep the agent that you connected earlier
+	if before.Server == server { // keep the agent that you connected earlier
 		settings.Agents = slices.DeleteFunc(before.Agents, func(a agent) bool { return slices.Contains(clients, a.Client) })
 	}
 	address := regexp.MustCompile(`^` + regexp.QuoteMeta(server) + `/mcp/machine/[A-Za-z0-9_-]+$`)
@@ -262,17 +279,12 @@ func pair(server string, clients []string) error {
 		settings.Agents = append(settings.Agents, agent{a.Provider, a.Token})
 	}
 
-	if err := os.MkdirAll(folder(), 0o700); err != nil {
-		return err
-	}
-	data, _ := json.MarshalIndent(settings, "", "  ")
-	return os.WriteFile(folder("config.json"), data, 0o600)
+	return saveConfigAtomic(settings)
 }
 
 // load reads config.json, and returns its bytes to notice a later change.
-func load() (settings config, saved []byte) {
-	saved, _ = os.ReadFile(folder("config.json"))
-	_ = json.Unmarshal(saved, &settings)
+func load() (config, []byte) {
+	settings, saved, _ := loadStrict()
 	return settings, saved
 }
 
