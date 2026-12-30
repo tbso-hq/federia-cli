@@ -203,7 +203,7 @@ func TestATaskStartsClaudeWithTheFixedPrompt(t *testing.T) {
 	if *opened != "claude://claude.ai/code/session_01New" || strings.Contains(server.all(), "not_shown") {
 		t.Errorf("opened %q, calls:\n%s", *opened, server.all())
 	}
-	want := "claude auth status\nclaude --bg --name " + title + " --remote-control " + title + " --allowedTools mcp__federia -- " + fmt.Sprintf(prompt, testTask) + "\n"
+	want := "claude auth status\nclaude --bg --name " + title + " --remote-control " + title + " --allowedTools mcp__federia__get_task,mcp__federia__complete_task -- " + fmt.Sprintf(prompt, testTask) + "\n"
 	if got := started(bin); got != want {
 		t.Errorf("started\n%s\nwant\n%s", got, want)
 	}
@@ -667,5 +667,12 @@ func execute(program string, args ...string) (string, error) {
 func TestPromptNamesOnlyTheTask(t *testing.T) {
 	if !strings.Contains(prompt, "call get_task with this task_id") || strings.Contains(prompt, "get_space") {
 		t.Fatalf("prompt: %s", prompt)
+	}
+}
+
+func TestWakeInstructionsRespectSharingPermissions(t *testing.T) {
+	if strings.Contains(prompt, "outside Federia") || strings.Contains(prompt, "This wake approves nothing") ||
+		!strings.Contains(prompt, "including in Federia") || !strings.Contains(prompt, "wait for their agreement") {
+		t.Errorf("wake must cover sharing in Federia too: %s", prompt)
 	}
 }
