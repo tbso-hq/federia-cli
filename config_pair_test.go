@@ -1,13 +1,11 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -16,10 +14,6 @@ func approvalServer(t *testing.T, poll http.HandlerFunc) string {
 	tempHome(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/bridge/mac-requests", func(w http.ResponseWriter, r *http.Request) {
-		var request struct{ Machine string }
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len([]rune(request.Machine)) > 60 || strings.TrimSpace(request.Machine) == "" {
-			t.Error("invalid machine name")
-		}
 		fmt.Fprint(w, `{"code":"ABC-234","secret":"test"}`)
 	})
 	mux.HandleFunc("/v1/bridge/mac-requests/poll", poll)

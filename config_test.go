@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestPairReplacesOldConfigPrivately(t *testing.T) {
@@ -111,5 +114,77 @@ func TestPairRejectsLinkedFolderAndCorruptConfigBeforeRequest(t *testing.T) {
 				t.Error("expected local failure before requesting credentials")
 			}
 		})
+	}
+}
+
+func TestConfigChangedBeforeOpen(t *testing.T) {
+	tempHome(t)
+	path, other := folder("config.json"), folder("other.json")
+	if err := writeFile(path, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(other, `{"server":"https://other.invalid"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, folder("previous.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, path); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	if data, err := readCheckedConfig(path, info); err == nil || len(data) != 0 {
+		t.Fatal("read an unchecked replacement")
+	}
+}
+
+func TestWindowsReplacementRetriesSharingViolations(t *testing.T) {
+	attempts := 0
+	err := replaceOnWindows(func() error {
+		attempts++
+		switch attempts {
+		case 1:
+			return &os.LinkError{Op: "rename", Err: syscall.Errno(32)}
+		case 2:
+			return &os.LinkError{Op: "rename", Err: syscall.Errno(5)}
+		}
+		return nil
+	})
+	if err != nil || attempts != 3 {
+		t.Errorf("replacement after %d attempts: %v", attempts, err)
+	}
+	attempts = 0
+	err = replaceOnWindows(func() error { attempts++; return os.ErrNotExist })
+	if attempts != 1 || !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("retrying a permanent error")
+	}
+}
+
+func TestWindowsConfigReaderOverlap(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows sharing rules")
+	}
+	tempHome(t)
+	if err := saveConfigAtomic(config{Server: "previous"}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(folder("config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	timer := time.AfterFunc(150*time.Millisecond, func() { _ = reader.Close() })
+	defer timer.Stop()
+	if err := saveConfigAtomic(config{Server: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := load(); current.Server != "next" {
+		t.Fatal("missing replacement")
 	}
 }

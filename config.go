@@ -3,8 +3,11 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"runtime"
+	"syscall"
+	"time"
 )
 
 var errLinkedConfig = errors.New("config.json is a symbolic link")
@@ -49,7 +52,7 @@ func loadStrict() (config, []byte, error) {
 	if !info.Mode().IsRegular() {
 		return config{}, nil, errors.New("expected a regular config.json file")
 	}
-	saved, err := os.ReadFile(name)
+	saved, err := readCheckedConfig(name, info)
 	if err != nil {
 		return config{}, nil, err
 	}
@@ -58,6 +61,38 @@ func loadStrict() (config, []byte, error) {
 		return config{}, nil, errors.New("invalid config.json, check your connections in Federia before reconnecting")
 	}
 	return settings, saved, nil
+}
+
+func readCheckedConfig(name string, checked os.FileInfo) ([]byte, error) {
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	current, err := os.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !current.Mode().IsRegular() || !os.SameFile(checked, info) || !os.SameFile(current, info) {
+		return nil, errors.New("config.json changed while opening it")
+	}
+	return io.ReadAll(file)
+}
+
+// Windows can briefly deny a rename while the listener reads the old credentials.
+func replaceOnWindows(rename func() error) error {
+	const sharingViolation, accessDenied = syscall.Errno(32), syscall.Errno(5)
+	for attempt := 0; ; attempt++ {
+		err := rename()
+		if attempt == 20 || (!errors.Is(err, sharingViolation) && !errors.Is(err, accessDenied)) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // The running service watches this file. It must see either the old or the complete new configuration.
@@ -85,5 +120,9 @@ func saveConfigAtomic(settings config) error {
 	} else if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(f.Name(), folder("config.json"))
+	replace := func() error { return os.Rename(f.Name(), folder("config.json")) }
+	if runtime.GOOS == "windows" {
+		return replaceOnWindows(replace)
+	}
+	return replace()
 }
