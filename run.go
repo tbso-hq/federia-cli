@@ -318,7 +318,14 @@ func (a agent) wait(server string) {
 		if err == nil {
 			err = a.poll(server)
 		}
-		if err == nil || time.Since(began) > patience { // some networks cut a quiet request: open the next one
+		if errors.Is(err, errRefused) {
+			if pause != time.Hour {
+				log.Printf("%s: %v", a.Client, err)
+			}
+			pause = time.Hour
+			continue
+		}
+		if err == nil || errors.Is(err, errAway) && time.Since(began) > patience { // some networks cut a quiet request: open the next one
 			pause = pollPause
 			continue
 		}
@@ -326,9 +333,6 @@ func (a agent) wait(server string) {
 			log.Printf("%s: %v", a.Client, err)
 		}
 		pause = min(2*pause, longPause)
-		if errors.Is(err, errRefused) {
-			pause = time.Hour
-		}
 	}
 }
 

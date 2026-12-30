@@ -490,6 +490,7 @@ func TestARefusedAgentStopsAsking(t *testing.T) {
 	fakeAgents(t, "claude")
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(2 * patience) // Even a slow refusal must stop version checks.
 		requests.Add(1)
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
