@@ -72,6 +72,7 @@ This program never sends prompts, answers, file names, paths or error messages. 
 
 ## What it changes on your computer
 
+- `~/.federia.lock`: an empty file that keeps pairing and disconnection from overwriting one another. It can stay after disconnect.
 - `~/.federia/`: its settings and its log. `config.json` holds one token per agent and is readable by you only.
 - `~/.federia/tasks/`: temporary working folders, including a separate one for the Claude connection check. Claude Code uses user settings and skips project and local settings. At startup, `run` deletes folders for Claude processes it can confirm have ended. Other folders, including Codex conversations, stay until `disconnect`. If a tracked Claude session is still running or Windows holds a folder open, cleanup waits until a later `run` after the session ends. Save files you want to keep elsewhere before ending a session.
 - One entry that starts `federia run` at login, for your user only: a LaunchAgent on macOS, a user service on Linux, a `Run` registry value on Windows.

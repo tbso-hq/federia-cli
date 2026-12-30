@@ -294,31 +294,7 @@ func pair(server string, clients []string) error {
 		}
 		return err
 	}
-	// Another connection may have changed while the browser was open.
-	before, err := pairingConfig()
-	if err != nil {
-		return err
-	}
-	settings := config{Server: server, Path: os.Getenv("PATH")}
-	if before.Server == server { // keep the agent that you connected earlier
-		replaced := func(a agent) bool { return slices.Contains(clients, a.Client) }
-		settings.Agents = slices.DeleteFunc(before.Agents, replaced)
-		settings.PendingSetup = slices.DeleteFunc(before.PendingSetup, replaced)
-	}
-	address := regexp.MustCompile(`^` + regexp.QuoteMeta(server) + `/mcp/machine/[A-Za-z0-9_-]+$`)
-	token := regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	if len(agents) != len(clients) {
-		return errUnexpectedAnswer
-	}
-	seen := map[string]bool{}
-	for _, a := range agents {
-		if !slices.Contains(clients, a.Provider) || seen[a.Provider] || !token.MatchString(a.Token) || !address.MatchString(a.Address) {
-			return errUnexpectedAnswer
-		}
-		seen[a.Provider] = true
-		settings.PendingSetup = append(settings.PendingSetup, agent{a.Provider, a.Token})
-	}
-	if err := saveConfigAtomic(settings); err != nil {
+	if err := savePending(server, clients, agents); err != nil {
 		return err
 	}
 
@@ -356,8 +332,46 @@ func pair(server string, clients []string) error {
 	return nil
 }
 
+func savePending(server string, clients []string, agents []pairedAgent) error {
+	lock, err := lockSettings()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	// Another connection may have changed while the browser was open.
+	before, err := pairingConfig()
+	if err != nil {
+		return err
+	}
+	settings := config{Server: server, Path: os.Getenv("PATH")}
+	if before.Server == server { // keep the agent that you connected earlier
+		replaced := func(a agent) bool { return slices.Contains(clients, a.Client) }
+		settings.Agents = slices.DeleteFunc(before.Agents, replaced)
+		settings.PendingSetup = slices.DeleteFunc(before.PendingSetup, replaced)
+	}
+	address := regexp.MustCompile(`^` + regexp.QuoteMeta(server) + `/mcp/machine/[A-Za-z0-9_-]+$`)
+	token := regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	if len(agents) != len(clients) {
+		return errUnexpectedAnswer
+	}
+	seen := map[string]bool{}
+	for _, a := range agents {
+		if !slices.Contains(clients, a.Provider) || seen[a.Provider] || !token.MatchString(a.Token) || !address.MatchString(a.Address) {
+			return errUnexpectedAnswer
+		}
+		seen[a.Provider] = true
+		settings.PendingSetup = append(settings.PendingSetup, agent{a.Provider, a.Token})
+	}
+	return saveConfigAtomic(settings)
+}
+
 // An interactive login can outlast a disconnect or a newer pairing.
 func activateAgent(server string, ready agent) error {
+	lock, err := lockSettings()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	settings, _, err := loadStrict()
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -378,6 +392,11 @@ func load() (config, []byte) {
 }
 
 func disconnect() error {
+	lock, err := lockSettings()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	disableAutostart()
 	settings, _ := load()
 	for _, a := range slices.Concat(settings.Agents, settings.PendingSetup) {

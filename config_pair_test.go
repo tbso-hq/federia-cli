@@ -265,3 +265,43 @@ fi
 		t.Fatal("expected disconnect to cancel activation")
 	}
 }
+
+func TestActivationWaitsForDisconnect(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t) // empty PATH, including service managers
+	revoking, finish := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(revoking)
+		<-finish
+		w.WriteHeader(204)
+	}))
+	defer server.Close()
+	ready := agent{"claude", "pending"}
+	if err := saveConfigAtomic(config{Server: server.URL, PendingSetup: []agent{ready}}); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- disconnect() }()
+	select {
+	case <-revoking:
+	case <-time.After(5 * time.Second):
+		close(finish)
+		t.Fatal("disconnect did not revoke the pending connection")
+	}
+	attempt := make(chan error, 1)
+	go func() { attempt <- activateAgent(server.URL, ready) }()
+	select {
+	case err := <-attempt:
+		t.Errorf("activation raced with revocation: %v", err)
+		attempt = nil
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(finish)
+	<-stopped
+	if attempt != nil && <-attempt == nil {
+		t.Fatal("activated disconnected credentials")
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Fatal("disconnected credentials remain")
+	}
+}

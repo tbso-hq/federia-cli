@@ -126,3 +126,15 @@ func saveConfigAtomic(settings config) error {
 	}
 	return replace()
 }
+
+// Keep the empty lock beside the settings so disconnect cannot unlink it.
+// Browser approval and client sign-in happen outside the critical sections.
+func lockSettings() (*os.File, error) {
+	for attempt := 0; ; attempt++ {
+		file, err := tryLock(folder() + ".lock")
+		if !errors.Is(err, errBusy) || attempt == 100 {
+			return file, err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
