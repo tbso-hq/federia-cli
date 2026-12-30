@@ -401,6 +401,9 @@ func TestAMessageTheAppNeverStartsIsReported(t *testing.T) {
 }
 
 func TestAFailedStartIsReportedWithoutItsReason(t *testing.T) {
+	var notes strings.Builder
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&notes)
 	tempHome(t)
 	bin, server := fakeAgents(t, "claude"), newServer(t)
 	if err := os.WriteFile(filepath.Join(bin, "broken"), nil, 0o600); err != nil {
@@ -408,6 +411,9 @@ func TestAFailedStartIsReportedWithoutItsReason(t *testing.T) {
 	}
 	if err := (agent{"claude", "secret"}).poll(server.URL); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(notes.String(), "private detail about this computer") {
+		t.Errorf("missing local diagnostic: %s", notes.String())
 	}
 	if calls := server.all(); !strings.Contains(calls, `PUT deliveries/7/failed`) || !strings.Contains(calls, `"reason":"open_failed"`) ||
 		strings.Contains(calls, "dispatched") || strings.Contains(calls, "private detail") {

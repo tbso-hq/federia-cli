@@ -1,6 +1,11 @@
 name: Check
 
 on:
+  workflow_call:
+    outputs:
+      manifest:
+        description: SHA-256 of the matching binary manifests
+        value: ${{ jobs.compare.outputs.manifest }}
   pull_request:
   push:
     branches: [main]
@@ -10,6 +15,10 @@ permissions:
 
 jobs:
   check:
+    outputs:
+      linux: ${{ steps.build.outputs.Linux }}
+      mac: ${{ steps.build.outputs.macOS }}
+      windows: ${{ steps.build.outputs.Windows }}
     strategy:
       fail-fast: false
       matrix:
@@ -22,16 +31,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
       - run: test -z "$(gofmt -l .)"
         if: runner.os == 'Linux'
+      - run: ruby .github/check-release.rb
+        if: runner.os == 'Linux'
       - run: go vet .
       - run: go test -race .
       # The rest does what a user does: install a build with the real script, connect, wake an agent, disconnect.
-      - run: ./build.sh v0.0.0 && cat dist/SHA256SUMS # the same on the three systems
+      - name: Build and record the binary manifest
+        id: build
+        run: |
+          version=v0.0.0
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version=$GITHUB_REF_NAME; fi
+          ./build.sh "$version"
+          cat dist/SHA256SUMS
+          test "$(wc -l < dist/SHA256SUMS)" -eq 6
+          digest=$(python3 -c 'import hashlib; print(hashlib.sha256(open("dist/SHA256SUMS", "rb").read()).hexdigest())')
+          echo "$RUNNER_OS=$digest" >> "$GITHUB_OUTPUT"
       - name: Install
         run: |
           python3 -m http.server --directory dist --bind 127.0.0.1 8000 &
@@ -51,3 +72,19 @@ jobs:
           sudo loginctl enable-linger "$USER"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
       - run: go test -v -count=1 -run EndToEnd .
+
+  compare:
+    needs: check
+    runs-on: ubuntu-latest
+    outputs:
+      manifest: ${{ needs.check.outputs.linux }}
+    steps:
+      - name: Compare SHA256SUMS from all three systems
+        env:
+          LINUX: ${{ needs.check.outputs.linux }}
+          MAC: ${{ needs.check.outputs.mac }}
+          WINDOWS: ${{ needs.check.outputs.windows }}
+        run: |
+          test -n "$LINUX"
+          test "$LINUX" = "$MAC"
+          test "$LINUX" = "$WINDOWS"

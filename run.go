@@ -263,7 +263,11 @@ func output(limit context.Context, dir, client string, args ...string) ([]byte, 
 	stdout, stderr := capture{limit: 1 << 20}, capture{limit: 1000}
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
-		return nil, fmt.Errorf("%w\n%s", cmp.Or(limit.Err(), err), stderr.data)
+		details := stderr.data
+		if len(details) == 0 {
+			details = stdout.data[max(0, len(stdout.data)-stderr.limit):]
+		}
+		return nil, fmt.Errorf("%w\n%s", cmp.Or(limit.Err(), err), details)
 	}
 	return stdout.data, nil
 }
