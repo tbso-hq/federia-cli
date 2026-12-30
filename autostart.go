@@ -82,11 +82,11 @@ func enableAutostart() error {
 	return fmt.Errorf("no background service on %s", runtime.GOOS)
 }
 
-func disableAutostart() error { return disableStartupEntry(runtime.GOOS) }
+func disableAutostart() error { return disableStartupEntry(runtime.GOOS, windowsEntryMissing) }
 
 // A cancelled first connection may never have registered a startup entry.
 // Confirm absence after a failed removal, within the same time budget.
-func disableStartupEntry(system string) error {
+func disableStartupEntry(system string, missing func() bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var err error
@@ -103,15 +103,8 @@ func disableStartupEntry(system string) error {
 		err = runBounded("systemctl", "--user", "disable", "--now", "federia")
 	case "windows":
 		err = exec.CommandContext(ctx, "reg", "delete", windowsKey, "/v", "Federia", "/f").Run()
-		if failedRemoval(err) {
-			const query = `
-$ErrorActionPreference = 'Stop'
-$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
-if ($null -eq $key -or $key.GetValueNames() -notcontains 'Federia') { 'absent' }
-`
-			if strings.TrimSpace(startupOutput(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query)) == "absent" {
-				return nil
-			}
+		if failedRemoval(err) && missing() {
+			return nil
 		}
 		return err
 	}

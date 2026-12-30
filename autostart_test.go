@@ -32,19 +32,15 @@ case "${0##*/}:$1" in
   printf 'PID\tStatus\tLabel\n-\t0\tother\n'
   if test "$STATE" = present; then printf '%s\n' '12 0 ai.federia.cli'; fi
   ;;
- powershell.exe:-NoProfile)
-  test "$STATE" = denied && exit 1
-  if test "$STATE" = absent; then echo absent; fi
-  ;;
  *) exit 2 ;;
 esac
 `
-				for _, name := range []string{"launchctl", "reg", "powershell.exe"} {
+				for _, name := range []string{"launchctl", "reg"} {
 					if err := os.WriteFile(filepath.Join(bin, name), []byte(stub), 0700); err != nil {
 						t.Fatal(err)
 					}
 				}
-				err := disableStartupEntry(system)
+				err := disableStartupEntry(system, func() bool { return state == "absent" })
 				wantOK := state == "removed" || state == "absent"
 				if (err == nil) != wantOK {
 					t.Errorf("%s: %v", state, err)
