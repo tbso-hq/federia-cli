@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -80,20 +82,59 @@ func enableAutostart() error {
 	return fmt.Errorf("no background service on %s", runtime.GOOS)
 }
 
-func disableAutostart() error {
+func disableAutostart() error { return disableStartupEntry(runtime.GOOS) }
+
+// A cancelled first connection may never have registered a startup entry.
+// Confirm absence after a failed removal, within the same time budget.
+func disableStartupEntry(system string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	var err error
-	switch runtime.GOOS {
+	switch system {
 	case "darwin":
-		err = runBounded("launchctl", "bootout", fmt.Sprintf("gui/%d/ai.federia.cli", os.Getuid()))
+		err = exec.CommandContext(ctx, "launchctl", "bootout", fmt.Sprintf("gui/%d/ai.federia.cli", os.Getuid())).Run()
+		if failedRemoval(err) {
+			listing := startupOutput(ctx, "launchctl", "list")
+			if strings.HasPrefix(listing, "PID\tStatus\tLabel\n") && !strings.Contains(listing, "ai.federia.cli") {
+				err = nil
+			}
+		}
 	case "linux":
 		err = runBounded("systemctl", "--user", "disable", "--now", "federia")
 	case "windows":
-		return runBounded("reg", "delete", windowsKey, "/v", "Federia", "/f")
+		err = exec.CommandContext(ctx, "reg", "delete", windowsKey, "/v", "Federia", "/f").Run()
+		if failedRemoval(err) {
+			const query = `
+$ErrorActionPreference = 'Stop'
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+if ($null -eq $key -or $key.GetValueNames() -notcontains 'Federia') { 'absent' }
+`
+			if strings.TrimSpace(startupOutput(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query)) == "absent" {
+				return nil
+			}
+		}
+		return err
 	}
 	if removeErr := os.Remove(autostartFile()); removeErr != nil && !os.IsNotExist(removeErr) {
 		return errors.Join(err, removeErr)
 	}
 	return err
+}
+
+func failedRemoval(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() > 0
+}
+
+func startupOutput(ctx context.Context, program string, args ...string) string {
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.WaitDelay = time.Second
+	out := capture{limit: 1 << 20}
+	cmd.Stdout = &out
+	if cmd.Run() != nil || len(out.data) == out.limit {
+		return ""
+	}
+	return string(out.data)
 }
 
 func writeFile(path, text string) error {
