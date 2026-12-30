@@ -59,9 +59,16 @@ func main() {
 		if strings.Contains(args[1], "://") { // no agent named: connect them all
 			args = []string{"connect", "", args[1]}
 		}
+		if runtime.GOOS == "windows" {
+			restartListener = startHidden
+		}
 		err = connect(args[1], args[2])
 	case "run":
-		err = run()
+		if runtime.GOOS == "windows" && args[1] == "--background" {
+			err = runBackground()
+		} else {
+			err = run()
+		}
 	case "start": // Windows only, see autostart.go
 		err = startHidden()
 	case "disconnect":
@@ -362,7 +369,7 @@ func savePending(server string, clients []string, agents []pairedAgent) error {
 		seen[a.Provider] = true
 		settings.PendingSetup = append(settings.PendingSetup, agent{a.Provider, a.Token})
 	}
-	return saveConfigAtomic(settings)
+	return savePairing(settings)
 }
 
 // An interactive login can outlast a disconnect or a newer pairing.
@@ -382,7 +389,23 @@ func activateAgent(server string, ready agent) error {
 	}
 	settings.PendingSetup = slices.Delete(settings.PendingSetup, index, index+1)
 	settings.Agents = append(settings.Agents, ready)
-	return saveConfigAtomic(settings)
+	return savePairing(settings)
+}
+
+// launchd and systemd restart the listener when it notices a change.
+// On Windows request a replacement after each save, even before a login that can be cancelled.
+var restartListener func() error
+
+func savePairing(settings config) error {
+	if err := saveConfigAtomic(settings); err != nil {
+		return err
+	}
+	if restartListener != nil && len(settings.Agents) > 0 {
+		if err := restartListener(); err != nil {
+			return fmt.Errorf("could not restart the background service (%w), run federia connect again", err)
+		}
+	}
+	return nil
 }
 
 // load reads config.json, and returns its bytes to notice a later change.

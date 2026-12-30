@@ -18,7 +18,7 @@ func startHidden() error {
 	}
 	defer log.Close()
 	const createNoWindow = 0x08000000
-	command := exec.Command(self, "run")
+	command := exec.Command(self, "run", "--background")
 	command.Stdout, command.Stderr = log, log
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 	return command.Start()

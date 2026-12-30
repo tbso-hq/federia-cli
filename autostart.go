@@ -73,10 +73,8 @@ func enableAutostart() error {
 		}
 		return exec.Command("systemctl", "--user", "enable", "--now", "federia").Run()
 	case "windows":
-		if err := exec.Command("reg", "add", windowsKey, "/v", "Federia", "/d", `"`+self+`" start`, "/f").Run(); err != nil {
-			return err
-		}
-		return startHidden()
+		// savePairing already started the listener for this session.
+		return exec.Command("reg", "add", windowsKey, "/v", "Federia", "/d", `"`+self+`" start`, "/f").Run()
 	}
 	return fmt.Errorf("no background service on %s", runtime.GOOS)
 }

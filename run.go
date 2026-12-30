@@ -297,9 +297,24 @@ func lockRun(path string) (*os.File, error) {
 	return file, err
 }
 
+// Windows has no supervisor. Allow the previous listener time to notice the
+// change and exit. Another replacement may already have taken over.
+func runBackground() error {
+	deadline := time.Now().Add(3*pollPause + time.Second)
+	for {
+		err := run()
+		if !errors.Is(err, errRunning) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func run() error {
-	settings, saved := load()
-	if len(settings.Agents) == 0 {
+	if err := checkFolder(); err != nil {
 		return errors.New("not connected yet, run: federia connect")
 	}
 	lock, err := lockRun(folder("run.lock"))
@@ -307,6 +322,11 @@ func run() error {
 		return err
 	}
 	defer lock.Close()
+	// Load only after taking over, since setup may have advanced while waiting.
+	settings, saved := load()
+	if len(settings.Agents) == 0 {
+		return errors.New("not connected yet, run: federia connect")
+	}
 	cleanTaskFolders(false)
 	os.Setenv("PATH", settings.Path)
 	log.Printf("federia %s waits for tasks from %s", version(), settings.Server)
