@@ -31,8 +31,13 @@ func TestListenerRestartsForRetainedAgent(t *testing.T) {
 	if err := pair(server.URL, []string{"codex"}); err == nil {
 		t.Fatal("expected cancelled setup")
 	}
-	if len(starts) != 1 || len(starts[0].Agents) != 1 || starts[0].Agents[0].Token != "keep" {
+	if len(starts) == 0 {
 		t.Fatal("retained listener did not restart")
+	}
+	for _, start := range starts {
+		if len(start.Agents) != 1 || start.Agents[0].Token != "keep" {
+			t.Fatal("unexpected listener during setup")
+		}
 	}
 	if err := os.Remove(filepath.Join(bin, "broken")); err != nil {
 		t.Fatal(err)

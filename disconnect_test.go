@@ -1,0 +1,337 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Put only stand-ins on PATH, including the service manager.
+func cleanupPrograms(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell stand-ins")
+	}
+	tempHome(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	log := filepath.Join(bin, "order")
+	t.Setenv("ORDER", log)
+	for _, program := range []string{"claude", "codex", "launchctl", "systemctl"} {
+		script := `#!/bin/sh
+name=${0##*/}
+case "$name" in
+ systemctl|launchctl) echo stop >> "$ORDER" ;;
+ *) if test -e "$HOME/.federia"; then echo "settings still present" >> "$ORDER"; fi
+    echo "$name $*" >> "$ORDER" ;;
+esac
+if test "$STALL" = yes && test "$name" != codex; then exec /bin/sleep 60; fi
+`
+		if err := os.WriteFile(filepath.Join(bin, program), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return log
+}
+
+func TestDisconnectOrder(t *testing.T) {
+	for _, status := range []int{204, 200, 502} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			log := cleanupPrograms(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "DELETE" || r.URL.Path != "/v1/bridge/connection" {
+					t.Error("wrong request")
+				}
+				if _, err := os.Stat(folder("config.json")); err != nil {
+					t.Error(err)
+				}
+				f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				fmt.Fprintln(f, r.Header.Get("Authorization"))
+				f.Close()
+				if r.Header.Get("Authorization") == "Bearer first" {
+					w.WriteHeader(status)
+				} else {
+					w.WriteHeader(204)
+				}
+			}))
+			defer server.Close()
+			if err := saveConfigAtomic(config{Server: server.URL, Agents: []agent{{"claude", "first"}, {"codex", "second"}}}); err != nil {
+				t.Fatal(err)
+			}
+			err := disconnect()
+			if (err == nil) != (status == 204) || err != nil && !strings.Contains(err.Error(), "Agents") {
+				t.Errorf("status %d: %v", status, err)
+			}
+			got, _ := os.ReadFile(log)
+			const want = `stop
+Bearer first
+Bearer second
+claude mcp logout federia
+claude mcp remove federia --scope user
+codex -c features.secret_auth_storage=true mcp logout federia
+codex mcp remove federia
+`
+			if string(got) != want {
+				t.Errorf("cleanup order:\n%s", got)
+			}
+			if _, err := os.Stat(folder()); !os.IsNotExist(err) {
+				t.Error("local credentials remain")
+			}
+			if _, err := os.Stat(workFolder()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestDisconnectWithoutConnectionRecord(t *testing.T) {
+	for _, raw := range []string{"", "{", "{}", `{"agents":[{}]}`} {
+		log := cleanupPrograms(t)
+		if raw != "" {
+			if err := writeFile(folder("config.json"), raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := disconnect(); err == nil || !strings.Contains(err.Error(), "Agents") {
+			t.Errorf("missing guidance for %q: %v", raw, err)
+		}
+		got, _ := os.ReadFile(log)
+		if strings.Contains(string(got), "mcp") {
+			t.Errorf("changed an unrelated MCP connection: %s", got)
+		}
+		if _, err := os.Stat(folder()); !os.IsNotExist(err) {
+			t.Error("settings remain")
+		}
+	}
+}
+
+func TestDisconnectBoundsCleanup(t *testing.T) {
+	log := cleanupPrograms(t)
+	t.Setenv("STALL", "yes")
+	server := newServer(t)
+	if err := saveConfigAtomic(config{Server: server.URL, Agents: []agent{{"claude", "first"}, {"codex", "second"}}}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := disconnect(); err == nil || time.Since(start) > 28*time.Second {
+		t.Errorf("cleanup after %v: %v", time.Since(start), err)
+	}
+	got, _ := os.ReadFile(log)
+	if !strings.Contains(string(got), "codex mcp remove federia") || !strings.Contains(server.all(), "DELETE connection") {
+		t.Errorf("incomplete cleanup: %s", got)
+	}
+	if _, err := os.Stat(folder()); !os.IsNotExist(err) {
+		t.Error("settings remain")
+	}
+}
+
+func TestDisconnectDescription(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{help, string(readme)} {
+		if strings.Contains(text, "Undo everything") || !strings.Contains(text, "conversations stay open") {
+			t.Error("explain what stays open after disconnect")
+		}
+	}
+}
+
+func TestDisconnectSkipsInvalidEntries(t *testing.T) {
+	log := cleanupPrograms(t)
+	server := newServer(t)
+	if err := saveConfigAtomic(config{Server: server.URL, Agents: []agent{{"claude", "first"}, {"codex", "bad value"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := disconnect(); err == nil || !strings.Contains(err.Error(), "Agents") {
+		t.Errorf("incomplete record: %v", err)
+	}
+	got, _ := os.ReadFile(log)
+	if !strings.Contains(string(got), "claude mcp logout") || strings.Contains(string(got), "codex") || strings.Count(server.all(), "DELETE connection") != 1 {
+		t.Errorf("wrong clients cleaned up: %s", got)
+	}
+}
+
+func TestDisconnectKeepsActiveTaskFiles(t *testing.T) {
+	cleanupPrograms(t)
+	server := newServer(t)
+	if err := saveConfigAtomic(config{Server: server.URL, Agents: []agent{{"claude", "first"}}}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := newTaskFolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trackSession(dir, os.Getpid())
+	output, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdout
+	os.Stdout = output
+	defer func() { os.Stdout = previous }()
+	err = disconnect()
+	os.Stdout = previous
+	output.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(output.Name())
+	if err != nil || !strings.Contains(string(text), "connection settings") || !strings.Contains(string(text), "task folders") {
+		t.Errorf("unclear cleanup: %s (%v)", text, err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("connection settings remain")
+	}
+}
+
+func TestDisconnectLeavesLinkedFolderAlone(t *testing.T) {
+	for _, name := range []string{"home", "tasks"} {
+		t.Run(name, func(t *testing.T) {
+			cleanupPrograms(t)
+			other := t.TempDir()
+			keep := filepath.Join(other, "task-123", "keep")
+			if err := writeFile(keep, "saved"); err != nil {
+				t.Fatal(err)
+			}
+			link := folder("tasks")
+			if name == "home" {
+				link = folder()
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(other, link); err != nil {
+				t.Fatal(err)
+			}
+			err := disconnect()
+			if err == nil || !strings.Contains(err.Error(), "Agents") {
+				t.Errorf("missing connection: %v", err)
+			}
+			if name == "home" {
+				if _, err := os.Lstat(link); err != nil {
+					t.Error("removed linked home")
+				}
+			}
+			if data, err := os.ReadFile(keep); err != nil || string(data) != "saved" {
+				t.Error("changed files through link")
+			}
+		})
+	}
+}
+
+func TestDisconnectRevokesPendingSetup(t *testing.T) {
+	log := cleanupPrograms(t)
+	server := newServer(t)
+	if err := saveConfigAtomic(config{Server: server.URL, PendingSetup: []agent{{"codex", "pending"}}, PendingMCP: []string{"codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(log)
+	if !strings.Contains(server.all(), "DELETE connection Bearer pending") || !strings.Contains(string(calls), "mcp logout federia") {
+		t.Fatal("incomplete setup was left connected")
+	}
+}
+
+func TestDisconnectCancelsApprovalInFlight(t *testing.T) {
+	log := cleanupPrograms(t)
+	revoked := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/bridge/mac-requests":
+			fmt.Fprint(w, `{"code":"ABC-234","secret":"test"}`)
+		case "/v1/bridge/mac-requests/poll":
+			_ = disconnect() // also cancels a first pairing without an existing agent
+			fmt.Fprintf(w, `{"status":"connected","agents":[{"provider":"claude","token":"late","mcp_url":"http://%s/mcp/machine/a"}]}`, r.Host)
+		case "/v1/bridge/connection":
+			if r.Method == "DELETE" {
+				revoked <- r.Header.Get("Authorization")
+			}
+			w.WriteHeader(204)
+		}
+	}))
+	defer server.Close()
+	if err := pair(server.URL, []string{"claude"}); err == nil {
+		t.Error("late approval reconnected after disconnect")
+	}
+	select {
+	case token := <-revoked:
+		if token != "Bearer late" {
+			t.Error("wrong credential revoked")
+		}
+	default:
+		t.Error("late credential was not revoked")
+	}
+	calls, _ := os.ReadFile(log)
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) || strings.Contains(string(calls), "mcp") {
+		t.Fatal("late approval changed local connections")
+	}
+}
+
+func TestDisconnectDuringWelcome(t *testing.T) {
+	log := cleanupPrograms(t)
+	script := `#!/bin/sh
+case "$*" in
+ *"Tell your user"*) /bin/mv "$HOME/.federia/config.json" "$HOME/old" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(log), "claude"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := connect("claude", newServer(t).URL)
+	if _, moved := os.Stat(filepath.Join(os.Getenv("HOME"), "old")); moved != nil {
+		t.Fatal("welcome stand-in did not clear the connection")
+	}
+	if _, stat := os.Stat(autostartFile()); err == nil || !os.IsNotExist(stat) {
+		t.Fatal("connect restored automatic startup or claimed success after disconnect")
+	}
+}
+
+func TestDisconnectWithUntouchedMCP(t *testing.T) {
+	log := cleanupPrograms(t)
+	server := newServer(t)
+	// Approval succeeded but the user cancelled sign-in before the first MCP command.
+	script := "#!/bin/sh\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(log), "claude"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := pair(server.URL, []string{"claude"}); err == nil {
+		t.Fatal("expected cancelled sign-in")
+	}
+	if err := disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(server.all(), "DELETE connection Bearer token-claude") {
+		t.Fatal("pending token was not revoked")
+	}
+}
+
+func TestApprovalCannotLockSettings(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	server := newServer(t)
+	if err := os.Mkdir(folder()+".lock", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := pair(server.URL, []string{"claude"}); err == nil {
+		t.Fatal("configured without a lock")
+	}
+	if !strings.Contains(server.all(), "DELETE connection Bearer token-claude") {
+		t.Fatal("new credentials were lost without revocation")
+	}
+}

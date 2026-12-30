@@ -34,16 +34,17 @@ const (
 
   federia connect [claude|codex]  Connect Claude Code, Codex or both to Federia, and start them when a task arrives
   federia run                     Wait for tasks in this terminal (connect already does it in the background)
-  federia disconnect              Undo everything connect did on this computer
+  federia disconnect              Revoke wake and MCP access, clear local files (conversations stay open)
 `
 )
 
 // config is ~/.federia/config.json, readable by you only. It is the only state the CLI keeps.
 type config struct {
-	Server       string  `json:"server"`
-	Path         string  `json:"path"` // your PATH, so that the background service finds claude and codex
-	Agents       []agent `json:"agents"`
-	PendingSetup []agent `json:"pending_setup,omitempty"` // saved for disconnect, never used by run
+	Server       string   `json:"server"`
+	Path         string   `json:"path"` // your PATH, so that the background service finds claude and codex
+	Agents       []agent  `json:"agents"`
+	PendingSetup []agent  `json:"pending_setup,omitempty"` // saved for disconnect, never used by run
+	PendingMCP   []string `json:"pending_mcp,omitempty"`   // clients whose MCP setup has started
 }
 
 type agent struct {
@@ -138,17 +139,21 @@ func missing(client string) string {
 
 // hasApp looks for the app, or for the program that opens its claude:// or codex:// links.
 var hasApp = func(client, name string) bool {
-	var found []byte
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
 		_, err := os.Stat("/Applications/" + name + ".app")
 		return err == nil
 	case "windows":
-		found, _ = exec.Command("reg", "query", `HKCR\`+client).Output()
+		command = exec.CommandContext(ctx, "reg", "query", `HKCR\`+client)
 	default:
-		found, _ = exec.Command("xdg-mime", "query", "default", "x-scheme-handler/"+client).Output()
+		command = exec.CommandContext(ctx, "xdg-mime", "query", "default", "x-scheme-handler/"+client)
 	}
-	return len(bytes.TrimSpace(found)) > 0
+	command.WaitDelay = time.Second
+	found, err := command.Output()
+	return err == nil && len(bytes.TrimSpace(found)) > 0
 }
 
 func connect(name, server string) error {
@@ -185,14 +190,30 @@ func connect(name, server string) error {
 				"(https://code.claude.com/docs/en/remote-control). Until then, find woken conversations with: claude agents")
 		}
 	}
+	// The welcome conversation can outlast disconnect.
+	lock, err := lockSettings()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	settings, _, err := loadStrict()
+	if err != nil {
+		return errChanged
+	}
+	for _, name := range clients {
+		if !slices.ContainsFunc(settings.Agents, func(a agent) bool { return a.Client == name }) {
+			return errChanged
+		}
+	}
 	if err := enableAutostart(); err != nil {
 		fmt.Printf("Connected. The background service did not start (%v): keep `federia run` open instead.\n", err)
 		return nil
 	}
-	fmt.Println("Connected. Tasks now start your agents, also after a restart. Undo with: federia disconnect")
+	fmt.Println("Connected. Tasks now start your agents, also after a restart. To disconnect, run: federia disconnect")
 	return nil
 }
 
+var errChanged = errors.New("connection changed during setup, run the command again to reconnect")
 var pairTimeout = 11 * time.Minute
 var errUnexpectedAnswer = errors.New("unexpected answer from the server")
 
@@ -280,6 +301,18 @@ func pair(server string, clients []string) error {
 	if _, err := pairingConfig(); err != nil {
 		return err
 	}
+	// Disconnect removes this empty file even if there is no config yet.
+	if err := privateFolder(); err != nil {
+		return err
+	}
+	approval, err := os.CreateTemp(folder(), ".approval-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(approval.Name())
+	if err := approval.Close(); err != nil {
+		return err
+	}
 	// You approve this computer in the browser, where you are signed in to Federia.
 	host, _ := os.Hostname()
 	ctx, cancel := context.WithTimeout(context.Background(), pairTimeout)
@@ -301,7 +334,7 @@ func pair(server string, clients []string) error {
 		}
 		return err
 	}
-	if err := savePending(server, clients, agents); err != nil {
+	if err := savePending(server, clients, agents, approval.Name()); err != nil {
 		return err
 	}
 
@@ -316,15 +349,18 @@ func pair(server string, clients []string) error {
 				return fmt.Errorf("%s could not sign in (%w), run the command again", a.Provider, err)
 			}
 		}
+		if err := beginMCP(server, agent{a.Provider, a.Token}); err != nil {
+			return err
+		}
 		switch a.Provider {
 		case "claude":
-			removeServer("claude") // from an earlier connect
+			_ = removeServer("claude", engine("claude")) // from an earlier connect
 			err = interactive("claude", "mcp", "add", "--scope", "user", "--transport", "http", "federia", a.Address)
 			if err == nil {
 				err = interactive("claude", "mcp", "login", "federia")
 			}
 		case "codex":
-			removeServer("codex")
+			_ = removeServer("codex", engine("codex"))
 			// Also signs in. The ChatGPT app reads its sign-ins from this storage.
 			err = interactive("codex", "-c", "features.secret_auth_storage=true", "mcp", "add", "federia", "--url", a.Address)
 		}
@@ -339,36 +375,74 @@ func pair(server string, clients []string) error {
 	return nil
 }
 
-func savePending(server string, clients []string, agents []pairedAgent) error {
-	lock, err := lockSettings()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	// Another connection may have changed while the browser was open.
-	before, err := pairingConfig()
-	if err != nil {
-		return err
-	}
-	settings := config{Server: server, Path: os.Getenv("PATH")}
-	if before.Server == server { // keep the agent that you connected earlier
-		replaced := func(a agent) bool { return slices.Contains(clients, a.Client) }
-		settings.Agents = slices.DeleteFunc(before.Agents, replaced)
-		settings.PendingSetup = slices.DeleteFunc(before.PendingSetup, replaced)
-	}
+func savePending(server string, clients []string, agents []pairedAgent, approval string) error {
 	address := regexp.MustCompile(`^` + regexp.QuoteMeta(server) + `/mcp/machine/[A-Za-z0-9_-]+$`)
-	token := regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	if len(agents) != len(clients) {
 		return errUnexpectedAnswer
 	}
 	seen := map[string]bool{}
 	for _, a := range agents {
-		if !slices.Contains(clients, a.Provider) || seen[a.Provider] || !token.MatchString(a.Token) || !address.MatchString(a.Address) {
+		if !slices.Contains(clients, a.Provider) || seen[a.Provider] || !bridgeToken.MatchString(a.Token) || !address.MatchString(a.Address) {
 			return errUnexpectedAnswer
 		}
 		seen[a.Provider] = true
+	}
+	// If disconnect won the race or the record cannot be saved, avoid orphaning new credentials.
+	revoke := func(cause error) error {
+		for _, a := range agents {
+			cause = errors.Join(cause, revokeConnection(server, agent{a.Provider, a.Token}))
+		}
+		return cause
+	}
+	lock, err := lockSettings()
+	if err != nil {
+		return revoke(err)
+	}
+	defer lock.Close()
+	if _, err := os.Lstat(approval); err != nil {
+		return revoke(errChanged)
+	}
+	// Another connection may have changed while the browser was open.
+	before, err := pairingConfig()
+	if err != nil {
+		return revoke(err)
+	}
+	settings := config{Server: server, Path: os.Getenv("PATH")}
+	if before.Server == server { // keep the agent that you connected earlier
+		replaced := func(a agent) bool { return slices.Contains(clients, a.Client) }
+		settings.PendingMCP = before.PendingMCP
+		for _, a := range before.Agents {
+			if replaced(a) {
+				settings.PendingMCP = append(settings.PendingMCP, a.Client)
+			}
+		}
+		settings.Agents = slices.DeleteFunc(before.Agents, replaced)
+		settings.PendingSetup = slices.DeleteFunc(before.PendingSetup, replaced)
+	}
+	for _, a := range agents {
 		settings.PendingSetup = append(settings.PendingSetup, agent{a.Provider, a.Token})
 	}
+	if err := saveConfigAtomic(settings); err != nil {
+		return revoke(err)
+	}
+	return restartAfterSave(settings)
+}
+
+// A pending credential alone does not mean this CLI has touched the MCP entry.
+func beginMCP(server string, pending agent) error {
+	lock, err := lockSettings()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	settings, _, err := loadStrict()
+	if err != nil || settings.Server != server || !slices.Contains(settings.PendingSetup, pending) {
+		return errChanged
+	}
+	if slices.Contains(settings.PendingMCP, pending.Client) {
+		return nil
+	}
+	settings.PendingMCP = append(settings.PendingMCP, pending.Client)
 	return savePairing(settings)
 }
 
@@ -385,9 +459,10 @@ func activateAgent(server string, ready agent) error {
 	}
 	index := slices.Index(settings.PendingSetup, ready)
 	if settings.Server != server || index < 0 {
-		return errors.New("connection changed during setup, run the command again to reconnect")
+		return errChanged
 	}
 	settings.PendingSetup = slices.Delete(settings.PendingSetup, index, index+1)
+	settings.PendingMCP = slices.DeleteFunc(settings.PendingMCP, func(name string) bool { return name == ready.Client })
 	settings.Agents = append(settings.Agents, ready)
 	return savePairing(settings)
 }
@@ -400,6 +475,10 @@ func savePairing(settings config) error {
 	if err := saveConfigAtomic(settings); err != nil {
 		return err
 	}
+	return restartAfterSave(settings)
+}
+
+func restartAfterSave(settings config) error {
 	if restartListener != nil && len(settings.Agents) > 0 {
 		if err := restartListener(); err != nil {
 			return fmt.Errorf("could not restart the background service (%w), run federia connect again", err)
@@ -414,23 +493,76 @@ func load() (config, []byte) {
 	return settings, saved
 }
 
+var bridgeToken = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func revokeConnection(server string, a agent) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := callContext(ctx, server, a.Token, "DELETE", "connection", nil, nil); err != nil {
+		return fmt.Errorf("server revocation was not confirmed for %s. Check Agents in Federia", apps[a.Client].agent)
+	}
+	return nil
+}
+
 func disconnect() error {
 	lock, err := lockSettings()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	disableAutostart()
-	settings, _ := load()
-	for _, a := range slices.Concat(settings.Agents, settings.PendingSetup) {
-		if err := call(settings.Server, a.Token, "DELETE", "connection", nil, nil); err != nil {
-			fmt.Printf("Federia could not be told that %s is disconnected: %v\n", apps[a.Client].agent, err)
+	fmt.Println("Existing conversations stay open and may keep working. Stop them in Claude Code or Codex if needed.")
+	settings, _, readErr := loadStrict()
+	connections := slices.Concat(settings.Agents, settings.PendingSetup)
+	var problems []error
+	// Resolve only the clients in this installation. A repeated disconnect must not remove an unrelated MCP entry.
+	type installation struct {
+		agent
+		program string
+	}
+	var installed []installation
+	origin, err := url.Parse(settings.Server)
+	if readErr != nil || len(connections) == 0 || len(connections) > len(apps) || err != nil || origin.Hostname() == "" || settings.Server != origin.Scheme+"://"+origin.Host ||
+		(origin.Scheme != "https" && !(origin.Scheme == "http" && origin.Hostname() == "127.0.0.1")) {
+		problems = append(problems, errors.New("missing or invalid local connection record. Server revocation was not attempted. Check Agents in Federia and your clients' MCP settings"))
+		connections = nil
+	}
+	for _, a := range connections {
+		if _, known := apps[a.Client]; !known || !bridgeToken.MatchString(a.Token) {
+			problems = append(problems, errors.New("incomplete connection record. Check Agents in Federia and your clients' MCP settings"))
+			continue
+		}
+		installed = append(installed, installation{a, engine(a.Client)})
+	}
+	if err := disableAutostart(); err != nil {
+		problems = append(problems, fmt.Errorf("could not disable automatic startup: %w", err))
+	}
+	for _, a := range installed {
+		if err := revokeConnection(settings.Server, a.agent); err != nil {
+			problems = append(problems, err)
 		}
 	}
-	removeServer("claude")
-	removeServer("codex")
 	if err := forget(); err != nil {
-		return err
+		problems = append(problems, fmt.Errorf("could not remove local files: %w", err))
+	} else {
+		fmt.Println("Local connection settings cleared. Active task folders may remain until a later run after the sessions close.")
+	}
+	for _, a := range installed {
+		if !slices.Contains(settings.Agents, a.agent) && !slices.Contains(settings.PendingMCP, a.Client) {
+			continue
+		}
+		name, path := a.Client, a.program
+		args := []string{"mcp", "logout", "federia"}
+		if name == "codex" {
+			args = append([]string{"-c", "features.secret_auth_storage=true"}, args...)
+		}
+		logoutErr := runBounded(path, args...)
+		removeErr := removeServer(name, path)
+		if logoutErr != nil || removeErr != nil {
+			problems = append(problems, fmt.Errorf("could not confirm Federia logout and removal in %s. Check its MCP settings", apps[name].agent))
+		}
+	}
+	if len(problems) > 0 {
+		return errors.Join(problems...)
 	}
 	fmt.Println("Disconnected. To also remove these agents from your account, open Agents in Federia.")
 	return nil
@@ -444,18 +576,30 @@ func signedIn(client string) bool {
 	return exec.CommandContext(limit, engine(client), status...).Run() == nil || limit.Err() != nil
 }
 
-// removeServer ignores errors: the agent may be missing, or already disconnected.
-func removeServer(client string) {
+// Non-interactive helpers must not hold up the next cleanup step.
+func runBounded(program string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, program, args...).Run()
+}
+
+func removeServer(client, path string) error {
 	args := []string{"mcp", "remove", "federia"}
 	if client == "claude" {
 		args = append(args, "--scope", "user")
 	}
-	_ = exec.Command(engine(client), args...).Run()
+	return runBounded(path, args...)
 }
 
 // A running `federia run` ends once config.json is gone. Never wait for an
 // agent to finish before deleting credentials.
 func forget() (err error) {
+	if err := checkFolder(); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
 	deferred := cleanTaskFolders(true)
 	for range 20 { // Windows refuses while the service still has a file open
 		if deferred {
@@ -472,6 +616,10 @@ func forget() (err error) {
 }
 
 func removeConnectionFiles() error {
+	// A retry can run after the directory has been replaced.
+	if err := checkFolder(); err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(folder())
 	if err != nil {
 		return err
@@ -561,6 +709,9 @@ func callContext(ctx context.Context, server, token, method, path string, input,
 	}
 	if response.StatusCode >= 300 {
 		return fmt.Errorf("the server answered %d", response.StatusCode)
+	}
+	if path == "connection" && method == "DELETE" && response.StatusCode != http.StatusNoContent {
+		return errUnexpectedAnswer
 	}
 	if output == nil {
 		return nil

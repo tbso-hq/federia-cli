@@ -2,9 +2,9 @@ package main
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -59,8 +59,9 @@ func enableAutostart() error {
 		if err := writeFile(autostartFile(), fmt.Sprintf(launchAgent, escape(self), escape(folder("run.log")))); err != nil {
 			return err
 		}
-		for range 20 { // macOS refuses while it still unloads an earlier service
-			err = exec.Command("launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), autostartFile()).Run()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) { // macOS refuses while it still unloads an earlier service
+			err = runBounded("launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), autostartFile())
 			if err == nil {
 				break
 			}
@@ -71,26 +72,28 @@ func enableAutostart() error {
 		if err := writeFile(autostartFile(), fmt.Sprintf(systemdUnit, self, folder("run.log"))); err != nil {
 			return err
 		}
-		return exec.Command("systemctl", "--user", "enable", "--now", "federia").Run()
+		return runBounded("systemctl", "--user", "enable", "--now", "federia")
 	case "windows":
 		// savePairing already started the listener for this session.
-		return exec.Command("reg", "add", windowsKey, "/v", "Federia", "/d", `"`+self+`" start`, "/f").Run()
+		return runBounded("reg", "add", windowsKey, "/v", "Federia", "/d", `"`+self+`" start`, "/f")
 	}
 	return fmt.Errorf("no background service on %s", runtime.GOOS)
 }
 
-// disableAutostart ignores errors: there may be nothing to remove.
-func disableAutostart() {
+func disableAutostart() error {
+	var err error
 	switch runtime.GOOS {
 	case "darwin":
-		_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/ai.federia.cli", os.Getuid())).Run()
-		_ = os.Remove(autostartFile())
+		err = runBounded("launchctl", "bootout", fmt.Sprintf("gui/%d/ai.federia.cli", os.Getuid()))
 	case "linux":
-		_ = exec.Command("systemctl", "--user", "disable", "--now", "federia").Run()
-		_ = os.Remove(autostartFile())
+		err = runBounded("systemctl", "--user", "disable", "--now", "federia")
 	case "windows":
-		_ = exec.Command("reg", "delete", windowsKey, "/v", "Federia", "/f").Run()
+		return runBounded("reg", "delete", windowsKey, "/v", "Federia", "/f")
 	}
+	if removeErr := os.Remove(autostartFile()); removeErr != nil && !os.IsNotExist(removeErr) {
+		return errors.Join(err, removeErr)
+	}
+	return err
 }
 
 func writeFile(path, text string) error {
