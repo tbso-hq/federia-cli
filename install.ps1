@@ -25,4 +25,9 @@ if (-not $expected -or (Get-FileHash $download -Algorithm SHA256).Hash -ne $expe
 Remove-Item "$program.old" -ErrorAction SilentlyContinue
 if (Test-Path $program) { Move-Item $program "$program.old" }
 Move-Item $download $program
-Write-Host "Installed $program ($version). Next, run:`n`n& `"$program`" connect"
+Write-Host "Installed $program ($version)."
+if (Test-Path (Join-Path $env:USERPROFILE '.federia\config.json')) {
+  Write-Host 'To restart the background service with this update, sign out and back in to Windows.'
+} else {
+  Write-Host "Next, run:`n`n& `"$program`" connect"
+}

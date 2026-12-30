@@ -65,6 +65,16 @@ func TestMain(m *testing.M) {
 	}
 	if name == "codex" && os.Args[1] == "app-server" { // answers until its input closes, like the real one
 		for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
+			if strings.Contains(lines.Text(), `"method":"initialize"`) {
+				if os.Getenv("TEST_REFUSE_INIT") != "" {
+					fmt.Println(`{"id":1,"error":{"message":"initialization refused"}}`)
+				} else {
+					fmt.Println(`{"id":1,"result":{}}`)
+				}
+			}
+			if strings.Contains(lines.Text(), `"method":"initialized"`) && os.Getenv("TEST_REFUSE_INIT") != "" {
+				line += " initialized"
+			}
 			if strings.Contains(lines.Text(), "thread/name/set") {
 				if way, _ := os.ReadFile(filepath.Join(folder, "naming")); string(way) == "refused" {
 					fmt.Println(`{"id":2,"error":{"message":"no such conversation"}}`)
@@ -277,6 +287,16 @@ func TestATaskStartsCodexInTheApp(t *testing.T) {
 	}
 	if *opened != "codex://threads/wake/"+threadID || !strings.Contains(server.all(), "dispatched") {
 		t.Errorf("opened %q, calls:\n%s", *opened, server.all())
+	}
+}
+
+func TestNamingWaitsForCodexInitialization(t *testing.T) {
+	tempHome(t)
+	bin := fakeAgents(t, "codex")
+	t.Setenv("TEST_REFUSE_INIT", "1")
+	err := nameCodex(t.Context(), t.TempDir(), threadID, "Design")
+	if err == nil || !strings.Contains(err.Error(), "initialization refused") || strings.TrimSpace(started(bin)) != "codex app-server" {
+		t.Errorf("sent a request after a failed initialization: %v, %s", err, started(bin))
 	}
 }
 
@@ -502,6 +522,33 @@ func TestARefusedAgentStopsAsking(t *testing.T) {
 	time.Sleep(50 * pollPause)
 	if n := requests.Load(); n != 1 {
 		t.Errorf("%d requests", n)
+	}
+}
+
+func TestSlowRefusalStopsPolling(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	var requests atomic.Int32
+	first := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "deliveries") {
+			time.Sleep(2 * patience)
+			w.WriteHeader(http.StatusUnauthorized)
+			if requests.Add(1) == 1 {
+				close(first)
+			}
+		}
+	}))
+	defer server.Close()
+	go (agent{"claude", "secret"}).wait(server.URL)
+	select {
+	case <-first:
+	case <-time.After(15 * time.Second):
+		t.Fatal("no poll")
+	}
+	time.Sleep(8 * patience)
+	if n := requests.Load(); n != 1 {
+		t.Errorf("%d polls", n)
 	}
 }
 
@@ -803,5 +850,32 @@ func TestWakeInstructionsRespectSharingPermissions(t *testing.T) {
 	if strings.Contains(prompt, "outside Federia") || strings.Contains(prompt, "This wake approves nothing") ||
 		!strings.Contains(prompt, "including in Federia") || !strings.Contains(prompt, "wait for their agreement") {
 		t.Errorf("wake must cover sharing in Federia too: %s", prompt)
+	}
+}
+
+func TestRevokedWakeStopsTheBatch(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t) // A missing agent makes the CLI report a failed launch.
+	var extra atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/v1/bridge/") {
+		case "deliveries":
+			fmt.Fprintf(w, `{"deliveries":[{"delivery_id":"1","task_id":"%s"},{"delivery_id":"2","task_id":"%s"}]}`, testTask, testTask)
+		case "deliveries/1/receipt":
+			w.WriteHeader(204)
+		case "deliveries/1/wake":
+			fmt.Fprint(w, `{"space_name":"Studio"}`)
+		case "deliveries/1/failed":
+			time.Sleep(2 * patience)
+			w.WriteHeader(401)
+		default:
+			extra.Add(1)
+			w.WriteHeader(503)
+		}
+	}))
+	defer server.Close()
+	err := (agent{"claude", "secret"}).poll(server.URL)
+	if !errors.Is(err, errRefused) || extra.Load() != 0 {
+		t.Errorf("revoked client made %d more calls, returned %v", extra.Load(), err)
 	}
 }

@@ -63,7 +63,8 @@ jobs:
             powershell -ExecutionPolicy Bypass -File install-local.ps1
             echo "FEDERIA_E2E=$LOCALAPPDATA\\Federia\\federia.exe" >> "$GITHUB_ENV"
           else
-            sed "s#^release=.*#release=$release#" dist/install.sh | sh
+            # Only this loopback fixture uses HTTP. Keep the published script HTTPS-only.
+            sed "s#^release=.*#release=$release#; s/=https'/=http'/g" dist/install.sh | sh
             echo "FEDERIA_E2E=$HOME/.local/bin/federia" >> "$GITHUB_ENV"
           fi
       - name: Start the user's systemd

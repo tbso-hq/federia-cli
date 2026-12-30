@@ -7,7 +7,7 @@
 macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/tbso-hq/federia-cli/releases/latest/download/install.sh | sh
+curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/tbso-hq/federia-cli/releases/latest/download/install.sh | sh
 ~/.local/bin/federia connect
 ```
 
@@ -29,12 +29,16 @@ If one is missing, `connect` tells you what to install and which command to run 
 
 Enter the code printed by `connect` in your browser. Each agent can receive tasks once its sign-in and MCP setup succeed. If setup is interrupted, run `connect` again or use `disconnect` to revoke the saved credentials. Disconnect first if you need to switch to a different Federia server.
 
-To update, run the first line again.
+To update, run the first line again. On macOS and Linux the installer restarts the connected background service. On Windows, sign out and back in to load the new version. If you run Federia in a terminal, stop it and start it again. You do not need to reconnect for an update.
+
+The installer compares the download with the checksum in the same release. For independent verification, follow [SECURITY.md](SECURITY.md).
+
+Run `connect` from the installed location. The background service uses that exact executable and the command search path (`PATH`) saved when you connected. If you move the executable or change where your agent commands are installed, run `connect` again from the new location.
 
 | Command | What it does |
 | --- | --- |
 | `federia connect` | Opens a page in your browser where you approve this computer, adds Federia to Claude Code and Codex with their own `mcp add` command, then waits for tasks in the background |
-| `federia run` | Waits for tasks in this terminal instead |
+| `federia run` | Waits for tasks in this terminal. Stop the background service first. Only one listener can run per user |
 | `federia disconnect` | Requests immediate revocation of wake and MCP access, clears local connection settings and signs the connected clients out of Federia. Existing conversations stay open |
 
 Save any task files you want to keep before disconnecting. The CLI asks the service manager to stop automatic startup, requests revocation for each saved connection, then removes its local credentials and log even if the server is unreachable. Tracked active task folders and folders held open on Windows stay until a later `run` after the sessions close. It asks Claude Code and Codex to log out of Federia before removing their Federia MCP entries. The CLI program, your app sign-ins and any old `~/Federia` files stay. Open conversations can continue working with other tools. Stop them in the app if needed.
@@ -56,7 +60,9 @@ The program opens one new conversation, in a fresh private folder under `~/.fede
 - **Claude Code** runs in the background, and the conversation opens in your Claude app, in front, with its cards. This goes through [Remote Control](https://code.claude.com/docs/en/remote-control), the only way for the app to show a conversation that another program started, so you can also answer from your phone. If your plan or organization does not allow Remote Control, open the conversation with `claude agents`.
 - **Codex** runs the conversation in the ChatGPT app.
 
-It uses your own Claude or OpenAI plan, like any conversation.
+It uses your own Claude or OpenAI plan, like any conversation. Federia starts up to four Codex conversations per minute and keeps up to four Claude task sessions active per agent. Further tasks wait on the server without using a wake attempt. Once an agent has taken a task with `get_task`, a stalled conversation needs a new wake or reassignment.
+
+The limits survive service restarts. If Claude does not report its process ID, the listener keeps the place reserved and logs the task folder in `~/.federia/run.log`. After you have verified that the session has ended, remove only the file with that folder's name from `~/.federia/claude-wakes/`. Disconnecting clears the local counters.
 
 **If macOS says that "federia" tried to access data from other apps and was blocked:** Claude Code looked in Google Chrome's folder, and macOS names the program that started it. This program never reads that folder. You have nothing to allow, and the task runs all the same.
 
@@ -80,6 +86,7 @@ This program never sends prompts, answers, file names, paths or error messages. 
 
 - `~/.federia.lock`: an empty file that keeps pairing and disconnection from overwriting one another. It can stay after disconnect.
 - `~/.federia/`: its settings and its log. `config.json` holds one token per agent and is readable by you only.
+- `~/.federia/claude-wakes/` and `~/.federia/codex-wakes/` hold empty files for the local counters.
 - `~/.federia/tasks/`: temporary working folders, including a separate one for the Claude connection check. Claude Code uses user settings and skips project and local settings. At startup, `run` deletes folders for Claude processes it can confirm have ended. Other folders, including Codex conversations, stay until `disconnect`. If a tracked Claude session is still running or Windows holds a folder open, cleanup waits until a later `run` after the session ends. Save files you want to keep elsewhere before ending a session.
 - One entry that starts `federia run` at login, for your user only: a LaunchAgent on macOS, a user service on Linux, a `Run` registry value on Windows.
 - The `federia` MCP server in Claude Code and Codex.
@@ -88,7 +95,7 @@ It never asks for administrator rights.
 
 ## Check it yourself
 
-The program is three short Go files with no dependency outside Go's standard library. See [SECURITY.md](SECURITY.md) for what to check, and how to verify that a download was built from this code.
+The program uses only the Go standard library. The listener in [run.go](run.go) checks the local limits in [capacity.go](capacity.go) before it reserves a task. See [SECURITY.md](SECURITY.md) for what to check, and how to verify that a download was built from this code.
 
 ## License
 

@@ -103,14 +103,26 @@ func folder(name ...string) string {
 // Codex comes first from the ChatGPT app, because its conversations run there.
 var engines = map[string][]string{
 	"claude": {"claude", filepath.Join(filepath.Dir(folder()), "Library/Application Support/Claude/claude-code-fixed/*/claude.app/Contents/MacOS/claude")},
-	"codex":  {"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "codex"},
+	"codex":  codexEngines(),
+}
+
+func codexEngines() []string {
+	var paths []string
+	if runtime.GOOS == "darwin" {
+		for _, app := range macAppPaths("ChatGPT") {
+			paths = append(paths, filepath.Join(app, "Contents", "Resources", "codex-cli", "bin", "codex"))
+		}
+	}
+	return append(paths, "codex")
 }
 
 // engine finds the program again each time, because an app update moves it. It is empty when there is none.
 func engine(client string) string {
 	for _, place := range engines[client] {
-		if found, _ := filepath.Glob(place); filepath.IsAbs(place) && len(found) > 0 {
-			return found[0]
+		if client == "claude" && filepath.IsAbs(place) {
+			if found, _ := filepath.Glob(place); len(found) > 0 {
+				return found[0]
+			}
 		}
 		if path, err := exec.LookPath(place); err == nil {
 			return path
@@ -137,6 +149,19 @@ func missing(client string) string {
 	return ""
 }
 
+func macAppPaths(name string) []string {
+	return []string{filepath.Join("/Applications", name+".app"), filepath.Join(filepath.Dir(folder()), "Applications", name+".app")}
+}
+
+func macApp(name string) string {
+	for _, path := range macAppPaths(name) {
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return path
+		}
+	}
+	return ""
+}
+
 // hasApp looks for the app, or for the program that opens its claude:// or codex:// links.
 var hasApp = func(client, name string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -144,8 +169,7 @@ var hasApp = func(client, name string) bool {
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		_, err := os.Stat("/Applications/" + name + ".app")
-		return err == nil
+		return macApp(name) != ""
 	case "windows":
 		command = exec.CommandContext(ctx, "reg", "query", `HKCR\`+client)
 	default:
