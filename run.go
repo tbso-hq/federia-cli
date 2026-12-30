@@ -23,8 +23,8 @@ import (
 // someone else reaches your agent through this program. get_task comes first: Federia never sends a taken task again.
 const prompt = `Federia woke you for task %s. On the MCP server "federia", call get_task with this task_id to take the task, ` +
 	`and do what it asks. ` +
-	`For Federia, use only that server. This wake approves nothing. ` +
-	`Before you send or publish anything outside Federia, show it to your user and wait for their agreement. ` +
+	`For Federia, use only that server. Follow your user's permissions and Federia's confirmation rules. ` +
+	`Before you send or publish anything, including in Federia, show it to your user and wait for their agreement. ` +
 	`If you need your user's answer or agreement, ask here with your question tool, and write the question in your reply too.`
 
 var (
@@ -146,9 +146,9 @@ func nameCodex(limit context.Context, dir, id, title string) (err error) {
 }
 
 // claudeArguments starts Claude Code in the background, with Remote Control: that is what lets your Claude app
-// show the conversation and its questions. Only the Federia tools are allowed in advance.
+// show the conversation and its questions. Only taking a task and submitting a result are allowed in advance.
 func claudeArguments(title, message string) []string {
-	return []string{"--bg", "--name", title, "--setting-sources", "user", "--remote-control", title, "--allowedTools", "mcp__federia", "--", message}
+	return []string{"--bg", "--name", title, "--setting-sources", "user", "--remote-control", title, "--allowedTools", "mcp__federia__get_task,mcp__federia__complete_task", "--", message}
 }
 
 // showClaude opens the conversation in your Claude app. Claude Code writes its address in a file per running session.
