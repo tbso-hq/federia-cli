@@ -17,7 +17,7 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 
 ## What the token can do
 
-`~/.federia/config.json` holds one token per agent. It lists the IDs of tasks waiting for that agent and reports whether the agent started, and that you disconnected. Claude Code and Codex keep their own Federia sign-in, which this program never sees. `federia disconnect` deletes the tokens. Removing the agent in Federia revokes them.
+`~/.federia/config.json` holds one token per agent. A token lists pending task IDs, receives the Space name or Case title and identifiers for a wake, reports whether the agent started and disconnects it. It cannot read task briefs or retrieve MCP sign-in tokens. The program replaces the file in one rename and sets owner-only permissions on Unix. Claude Code and Codex keep their own Federia sign-in, which this program never sees. `federia disconnect` deletes the tokens. Removing the agent in Federia revokes them.
 
 ## Working folders
 
