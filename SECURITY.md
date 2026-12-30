@@ -21,7 +21,7 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 
 ## Working folders
 
-Each task and the Claude connection check get a fresh working folder under `~/.federia/tasks/`. Claude uses `--setting-sources user` to skip project and local settings. Separate folders prevent reuse of previous task files as project instructions. They do not restrict access to other files your agent can read. At startup, `run` removes folders for confirmed dead Claude processes. `disconnect` removes the entire task directory and leaves the old `~/Federia` folder alone.
+Each task and the Claude connection check get a fresh working folder under `~/.federia/tasks/`. Claude uses `--setting-sources user` to skip project and local settings. Separate folders prevent reuse of previous task files as project instructions. They do not restrict access to other files your agent can read. At startup, `run` removes folders for confirmed dead Claude processes. `disconnect` removes temporary folders and leaves the old `~/Federia` folder alone. Tracked live sessions and folders held open on Windows are cleaned up on a subsequent `run` after they close.
 
 ## The remaining risk
 

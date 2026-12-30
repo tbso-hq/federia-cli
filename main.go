@@ -310,13 +310,33 @@ func removeServer(client string) {
 	_ = exec.Command(engine(client), args...).Run()
 }
 
-// forget deletes ~/.federia. A running `federia run` ends once config.json is gone.
+// A running `federia run` ends once config.json is gone. Never wait for an
+// agent to finish before deleting credentials.
 func forget() (err error) {
-	for range 20 { // Windows refuses while that process still has a file open
-		if err = os.RemoveAll(folder()); err == nil {
+	deferred := cleanTaskFolders(true)
+	for range 20 { // Windows refuses while the service still has a file open
+		if deferred {
+			err = removeConnectionFiles()
+		} else {
+			err = os.RemoveAll(folder())
+		}
+		if err == nil {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
+	}
+	return err
+}
+
+func removeConnectionFiles() error {
+	entries, err := os.ReadDir(folder())
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != "tasks" {
+			err = errors.Join(err, os.RemoveAll(folder(entry.Name())))
+		}
 	}
 	return err
 }

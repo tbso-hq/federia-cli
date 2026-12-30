@@ -291,7 +291,7 @@ func run() error {
 	if len(settings.Agents) == 0 {
 		return errors.New("not connected yet, run: federia connect")
 	}
-	cleanTaskFolders()
+	cleanTaskFolders(false)
 	os.Setenv("PATH", settings.Path)
 	log.Printf("federia %s waits for tasks from %s", version(), settings.Server)
 

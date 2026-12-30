@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -102,7 +104,7 @@ func TestCleanupNeedsACompleteSessionRecord(t *testing.T) {
 	if err := os.WriteFile(dir+".pid", []byte("2147483647"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cleanTaskFolders()
+	cleanTaskFolders(false)
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatal("removed folder with partial session record")
 	}
@@ -116,7 +118,7 @@ func TestCleanupNeedsACompleteSessionRecord(t *testing.T) {
 	if err := os.Symlink(other, dir+".pid"); err != nil {
 		t.Skip(err)
 	}
-	cleanTaskFolders()
+	cleanTaskFolders(false)
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatal("removed folder using linked session record")
 	}
@@ -155,5 +157,80 @@ func TestSessionFolderAliases(t *testing.T) {
 	}
 	if _, err := os.Stat(dir + ".pid"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDisconnectWithLiveSession(t *testing.T) {
+	if os.Getenv("TEST_HOLD_FOLDER") == "1" {
+		fmt.Print("ready")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	tempHome(t)
+	for _, tracked := range []bool{true, false} {
+		if !tracked && runtime.GOOS != "windows" {
+			continue
+		}
+		t.Run(fmt.Sprintf("tracked=%t", tracked), func(t *testing.T) {
+			dir, err := newTaskFolder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{folder("config.json"), folder("run.log"), filepath.Join(dir, "notes")} {
+				if err := writeFile(file, "saved"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := exec.CommandContext(t.Context(), self, "-test.run=^TestDisconnectWithLiveSession$")
+			child.Env = append(os.Environ(), "TEST_HOLD_FOLDER=1")
+			child.Dir = dir
+			in, err := child.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := child.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if child.ProcessState == nil {
+					in.Close()
+					_ = child.Wait()
+				}
+			}()
+			if _, err := io.ReadFull(out, make([]byte, 5)); err != nil {
+				t.Fatal(err)
+			}
+			if tracked {
+				trackSession(dir, child.Process.Pid)
+			}
+			if err := forget(); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"config.json", "run.log"} {
+				if _, err := os.Stat(folder(name)); !os.IsNotExist(err) {
+					t.Errorf("retained %s", name)
+				}
+			}
+			cleanTaskFolders(false)
+			if data, _ := os.ReadFile(filepath.Join(dir, "notes")); string(data) != "saved" {
+				t.Error("removed live session data")
+			}
+			in.Close()
+			if err := child.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			cleanTaskFolders(false)
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Error("retained closed session")
+			}
+		})
 	}
 }

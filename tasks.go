@@ -61,11 +61,28 @@ func trackSession(dir string, pid int) {
 	}
 }
 
-// A missing PID (including Codex app threads) or an uncertain process state
-// leaves the folder in place until the user disconnects.
-func cleanTaskFolders() {
+// A missing or unreadable PID leaves the folder in place until disconnect.
+func sessionPID(dir string) int {
+	info, err := os.Lstat(dir + ".pid")
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 11 {
+		return 0
+	}
+	data, err := os.ReadFile(dir + ".pid")
+	if err != nil || len(data) == 0 || data[len(data)-1] != '\n' {
+		return 0
+	}
+	pid, err := strconv.ParseInt(string(data[:len(data)-1]), 10, 32)
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return int(pid)
+}
+
+// A running Claude process or an open Windows working directory can outlive
+// disconnect. Leave those folders in place and retry on the next run.
+func cleanTaskFolders(disconnect bool) (deferred bool) {
 	if checkTaskRoot() != nil {
-		return
+		return false
 	}
 	entries, _ := os.ReadDir(folder("tasks"))
 	task := regexp.MustCompile(`^task-[0-9]+$`)
@@ -74,17 +91,27 @@ func cleanTaskFolders() {
 			continue
 		}
 		dir := folder("tasks", entry.Name())
-		info, err := os.Lstat(dir + ".pid")
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 11 {
+		pid := sessionPID(dir)
+		if pid > 0 && !processGone(pid) {
+			deferred = true
 			continue
 		}
-		data, err := os.ReadFile(dir + ".pid")
-		if err != nil || len(data) == 0 || data[len(data)-1] != '\n' {
+		if !disconnect && pid == 0 {
+			if _, err := os.Lstat(dir + ".pending"); err != nil {
+				continue
+			}
+		}
+		if folderInUse(dir) {
+			if marker, err := os.OpenFile(dir+".pending", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); err == nil {
+				_ = marker.Close()
+			}
+			deferred = true
 			continue
 		}
-		pid, err := strconv.ParseInt(string(data[:len(data)-1]), 10, 32)
-		if err == nil && pid > 0 && processGone(int(pid)) && os.RemoveAll(dir) == nil {
+		if os.RemoveAll(dir) == nil {
 			_ = os.Remove(dir + ".pid")
+			_ = os.Remove(dir + ".pending")
 		}
 	}
+	return deferred
 }
