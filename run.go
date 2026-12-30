@@ -286,7 +286,43 @@ var openLink = func(address string) error {
 	return exec.Command("xdg-open", address).Run()
 }
 
+var errBusy = errors.New("connection settings are busy, try again")
+var errRunning = errors.New("federia run is already running. Stop the background service before running it here")
+
+func lockRun(path string) (*os.File, error) {
+	file, err := tryLock(path)
+	if errors.Is(err, errBusy) {
+		return nil, errRunning
+	}
+	return file, err
+}
+
+// Windows has no supervisor. Allow the previous listener time to notice the
+// change and exit. Another replacement may already have taken over.
+func runBackground() error {
+	deadline := time.Now().Add(3*pollPause + time.Second)
+	for {
+		err := run()
+		if !errors.Is(err, errRunning) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func run() error {
+	if err := checkFolder(); err != nil {
+		return errors.New("not connected yet, run: federia connect")
+	}
+	lock, err := lockRun(folder("run.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	// Load only after taking over, since setup may have advanced while waiting.
 	settings, saved := load()
 	if len(settings.Agents) == 0 {
 		return errors.New("not connected yet, run: federia connect")

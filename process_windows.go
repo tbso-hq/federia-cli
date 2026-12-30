@@ -1,6 +1,9 @@
 package main
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+)
 
 func processGone(pid int) bool {
 	const synchronize = 0x100000
@@ -12,6 +15,24 @@ func processGone(pid int) bool {
 		return err == nil && state == syscall.WAIT_OBJECT_0
 	}
 	return err == invalidParameter
+}
+
+// Exclusive access lasts until this handle closes. Let disconnect remove the file.
+func tryLock(path string) (*os.File, error) {
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := syscall.CreateFile(name, syscall.GENERIC_WRITE, syscall.FILE_SHARE_DELETE, nil,
+		syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0)
+	const sharingViolation = syscall.Errno(32)
+	if err == sharingViolation {
+		return nil, errBusy
+	}
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(handle), path), nil
 }
 
 // Windows holds a working directory open without sharing delete access.

@@ -27,6 +27,8 @@ You need Claude Code, Codex, or both. The app shows you the conversations, so th
 
 If one is missing, `connect` tells you what to install and which command to run afterwards. It installs nothing itself. To connect a single agent, use `federia connect claude` or `federia connect codex`.
 
+Enter the code printed by `connect` in your browser. Each agent can receive tasks once its sign-in and MCP setup succeed. If setup is interrupted, run `connect` again or use `disconnect` to revoke the saved credentials.
+
 To update, run the first line again.
 
 | Command | What it does |
@@ -70,6 +72,7 @@ This program never sends prompts, answers, file names, paths or error messages. 
 
 ## What it changes on your computer
 
+- `~/.federia.lock`: an empty file that keeps pairing and disconnection from overwriting one another. It can stay after disconnect.
 - `~/.federia/`: its settings and its log. `config.json` holds one token per agent and is readable by you only.
 - `~/.federia/tasks/`: temporary working folders, including a separate one for the Claude connection check. Claude Code uses user settings and skips project and local settings. At startup, `run` deletes folders for Claude processes it can confirm have ended. Other folders, including Codex conversations, stay until `disconnect`. If a tracked Claude session is still running or Windows holds a folder open, cleanup waits until a later `run` after the session ends. Save files you want to keep elsewhere before ending a session.
 - One entry that starts `federia run` at login, for your user only: a LaunchAgent on macOS, a user service on Linux, a `Run` registry value on Windows.
