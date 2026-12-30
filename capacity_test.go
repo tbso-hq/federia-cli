@@ -14,6 +14,9 @@ import (
 )
 
 func TestWakeCapacity(t *testing.T) {
+	// Each Codex wake starts four copies of the race-instrumented test binary.
+	// Keep race detection, but skip their exit sleeps within the test deadline.
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	tempHome(t)
 	fakeAgents(t, "claude", "codex")
 	fakeApp(t, fmt.Sprintf(prompt, testTask))
@@ -23,6 +26,9 @@ func TestWakeCapacity(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
+				if strings.HasSuffix(r.URL.Path, "/failed") {
+					t.Errorf("stand-in failed to start: %s", r.URL.Path)
+				}
 				if strings.Contains(r.URL.Path, "deliveries/5/") {
 					t.Errorf("fifth delivery touched: %s", r.URL.Path)
 				}
