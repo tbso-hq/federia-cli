@@ -87,9 +87,6 @@ func folder(name ...string) string {
 	return filepath.Join(append([]string{home, ".federia"}, name...)...)
 }
 
-// workFolder is ~/Federia, where woken agents work. disconnect keeps what they wrote there.
-func workFolder() string { return filepath.Join(filepath.Dir(folder()), "Federia") }
-
 // engines lists where each agent's program can be, in order: your PATH, or the Mac app that ships it.
 // Codex comes first from the ChatGPT app, because its conversations run there.
 var engines = map[string][]string{
@@ -163,12 +160,16 @@ func connect(name, server string) error {
 		return err
 	}
 	if slices.Contains(clients, "claude") {
-		// While you are here: Claude Code asks you to trust ~/Federia, and you see where tasks will show up.
+		// Show where conversations appear, in a folder that no task will reuse.
+		dir, err := newTaskFolder()
+		if err != nil {
+			return err
+		}
 		since := time.Now()
-		if err := interactive("claude", claudeArguments("Federia", "Tell your user in one sentence that Federia is connected, and stop.")...); err != nil {
+		if err := interactiveIn(dir, "claude", claudeArguments("Federia", "Tell your user in one sentence that Federia is connected, and stop.")...); err != nil {
 			return fmt.Errorf("Claude Code did not start a conversation (%w), run the command again", err)
 		}
-		if showClaude("Federia", since) != nil {
+		if showClaude(dir, "Federia", since) != nil {
 			fmt.Println("Your Claude app cannot show this conversation: Remote Control may be off for your account or organization " +
 				"(https://code.claude.com/docs/en/remote-control). Until then, find woken conversations with: claude agents")
 		}
@@ -223,7 +224,7 @@ func pair(server string, clients []string) error {
 	}
 
 	// Claude Code and Codex add Federia and sign in with their own commands.
-	if err := os.MkdirAll(workFolder(), 0o700); err != nil {
+	if err := os.MkdirAll(folder(), 0o700); err != nil {
 		return err
 	}
 	settings := config{Server: server, Path: os.Getenv("PATH")}
@@ -285,7 +286,6 @@ func disconnect() error {
 	}
 	removeServer("claude")
 	removeServer("codex")
-	_ = os.Remove(workFolder()) // only if it is empty
 	if err := forget(); err != nil {
 		return err
 	}
@@ -310,10 +310,17 @@ func removeServer(client string) {
 	_ = exec.Command(engine(client), args...).Run()
 }
 
-// forget deletes ~/.federia. A running `federia run` ends once config.json is gone.
+// A running `federia run` ends once config.json is gone. Never wait for an
+// agent to finish before deleting credentials.
 func forget() (err error) {
-	for range 20 { // Windows refuses while that process still has a file open
-		if err = os.RemoveAll(folder()); err == nil {
+	deferred := cleanTaskFolders(true)
+	for range 20 { // Windows refuses while the service still has a file open
+		if deferred {
+			err = removeConnectionFiles()
+		} else {
+			err = os.RemoveAll(folder())
+		}
+		if err == nil {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -321,9 +328,26 @@ func forget() (err error) {
 	return err
 }
 
+func removeConnectionFiles() error {
+	entries, err := os.ReadDir(folder())
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != "tasks" {
+			err = errors.Join(err, os.RemoveAll(folder(entry.Name())))
+		}
+	}
+	return err
+}
+
 func interactive(client string, args ...string) error {
+	return interactiveIn(folder(), client, args...)
+}
+
+func interactiveIn(dir, client string, args ...string) error {
 	command := exec.Command(engine(client), args...)
-	command.Dir = workFolder()
+	command.Dir = dir
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return command.Run()
 }

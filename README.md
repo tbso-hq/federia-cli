@@ -33,7 +33,7 @@ To update, run the first line again.
 | --- | --- |
 | `federia connect` | Opens a page in your browser where you approve this computer, adds Federia to Claude Code and Codex with their own `mcp add` command, then waits for tasks in the background |
 | `federia run` | Waits for tasks in this terminal instead |
-| `federia disconnect` | Undoes all of it. The program itself stays, and `~/Federia` too if your agents left files there |
+| `federia disconnect` | Removes the connection and temporary task files. The program itself and any old `~/Federia` files stay |
 
 ## Before you install: what a woken agent can do
 
@@ -43,7 +43,7 @@ Only people in the spaces where you gave the agent access can send it a task. If
 
 ## What happens when a task arrives
 
-The program opens one new conversation, in the folder `~/Federia`, with [one fixed message](run.go) that contains the task's ID. The agent reads the task from Federia with its own connection and answers there.
+The program opens one new conversation, in a fresh private folder under `~/.federia/tasks/`, with [one fixed message](run.go) that contains the task's ID. The agent reads the task from Federia with its own connection and answers there.
 
 - **Claude Code** runs in the background, and the conversation opens in your Claude app, in front, with its cards. This goes through [Remote Control](https://code.claude.com/docs/en/remote-control), the only way for the app to show a conversation that another program started, so you can also answer from your phone. If your plan or organization does not allow Remote Control, open the conversation with `claude agents`.
 - **Codex** runs the conversation in the ChatGPT app.
@@ -71,7 +71,7 @@ This program never sends prompts, answers, file names, paths or error messages. 
 ## What it changes on your computer
 
 - `~/.federia/`: its settings and its log. `config.json` holds one token per agent and is readable by you only.
-- `~/Federia/`: the folder where woken agents work. `disconnect` removes it only if it is empty.
+- `~/.federia/tasks/`: temporary working folders, including a separate one for the Claude connection check. Claude Code uses user settings and skips project and local settings. At startup, `run` deletes folders for Claude processes it can confirm have ended. Other folders, including Codex conversations, stay until `disconnect`. If a tracked Claude session is still running or Windows holds a folder open, cleanup waits until a later `run` after the session ends. Save files you want to keep elsewhere before ending a session.
 - One entry that starts `federia run` at login, for your user only: a LaunchAgent on macOS, a user service on Linux, a `Run` registry value on Windows.
 - The `federia` MCP server in Claude Code and Codex.
 
