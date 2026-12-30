@@ -191,6 +191,9 @@ func tempHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	if err := os.MkdirAll(folder(), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(workFolder(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -377,6 +380,12 @@ func TestReadyOmitsOversizedVersion(t *testing.T) {
 	tempHome(t)
 	fakeAgents(t, "codex")
 	server := newServer(t)
+	if err := (agent{"codex", "secret"}).ready(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(server.all(), `"agent":"1.2.3"`) {
+		t.Fatal(server.all())
+	}
 	t.Setenv("TEST_AGENT_VERSION", "codex 1234567.2.3")
 	if err := (agent{"codex", "secret"}).ready(server.URL); err != nil {
 		t.Fatal(err)
