@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -57,15 +58,14 @@ func start(limit context.Context, client, title, message string) error {
 	// Codex creates the conversation, then the ChatGPT app runs the message, where you can see it and answer.
 	// This first turn does not start your notify program, which macOS would ask you to let federia control. It does not
 	// call Federia either: Codex keeps the app's sign-in apart, so the call would be refused.
-	events, err := output(limit, "codex", "exec", "-c", "notify=[]", "-c", "mcp_servers.federia.enabled=false", "--skip-git-repo-check", "--json", "--", title+" (reply OK)")
+	events, err := output(limit, "codex", "exec", "-c", "notify=[]", "-c", "mcp_servers.federia.enabled=false", "--skip-git-repo-check", "--json", "--", "Reply OK")
 	if err != nil {
 		return err
 	}
-	thread := regexp.MustCompile(`"thread_id":"([0-9a-f-]{36})"`).FindSubmatch(events)
-	if thread == nil {
+	id := codexThread(events)
+	if id == "" {
 		return errors.New("codex created no conversation")
 	}
-	id := string(thread[1])
 	if _, err := output(limit, "codex", "queue", "--thread", id, "--message", message); err != nil {
 		return err
 	}
@@ -75,18 +75,80 @@ func start(limit context.Context, client, title, message string) error {
 	if err := openLink("codex://threads/wake/" + id); err != nil {
 		return fmt.Errorf("%w: %w", errApp, err)
 	}
-	// Codex writes the message in the conversation's file once it starts. Its first words, up to the task ID, are written as is.
-	first, _, _ := strings.Cut(message, ".")
 	file := filepath.Join(filepath.Dir(folder()), ".codex", "sessions", "*", "*", "*", "*"+id+".jsonl")
 	for limit.Err() == nil {
-		if found, _ := filepath.Glob(file); len(found) > 0 {
-			if text, _ := os.ReadFile(found[0]); bytes.Contains(text, []byte(first)) {
+		found, _ := filepath.Glob(file)
+		for _, path := range found {
+			if codexStarted(path, id, message) {
 				return nil
 			}
 		}
 		time.Sleep(pollPause / 4)
 	}
 	return errApp
+}
+
+func codexThread(events []byte) string {
+	for line := range bytes.Lines(events) {
+		var event struct {
+			Type string
+			ID   string `json:"thread_id"`
+		}
+		if json.Unmarshal(line, &event) == nil && event.Type == "thread.started" && regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`).MatchString(event.ID) {
+			return event.ID
+		}
+	}
+	return ""
+}
+
+// A queued message alone is insufficient. Codex records task_started before the
+// user input for that turn. The creation turn ends before we queue the wake.
+func codexStarted(path, id, message string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	lines := bufio.NewScanner(file)
+	lines.Buffer(nil, 4<<20)
+	active := false
+	for lines.Scan() {
+		var event struct {
+			Type    string
+			Payload struct {
+				Type, ID, Role string
+				TurnID         string `json:"turn_id"`
+				Content        []struct{ Type, Text string }
+			}
+		}
+		if json.Unmarshal(lines.Bytes(), &event) != nil {
+			return false
+		}
+		data := event.Payload
+		switch event.Type {
+		case "session_meta":
+			if data.ID != id {
+				return false
+			}
+			active = false
+		case "event_msg":
+			switch data.Type {
+			case "task_started":
+				active = data.TurnID != ""
+			case "task_complete", "turn_aborted":
+				active = false
+			}
+		case "response_item":
+			if active && data.Type == "message" && data.Role == "user" {
+				for _, part := range data.Content {
+					if part.Type == "input_text" && part.Text == message {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // nameCodex names the conversation, which the app would call "Reply OK to..." after its first message. No codex command
@@ -169,15 +231,27 @@ func showClaude(title string, since time.Time) error {
 	return errHidden
 }
 
+// Keep draining the child process even when its output exceeds the capture limit.
+type capture struct {
+	data  []byte
+	limit int
+}
+
+func (c *capture) Write(p []byte) (int, error) {
+	c.data = append(c.data, p[:min(len(p), c.limit-len(c.data))]...)
+	return len(p), nil
+}
+
 func output(limit context.Context, client string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(limit, engine(client), args...)
 	command.Dir = workFolder()
 	command.WaitDelay = time.Second
-	out, err := command.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("%w\n%s", cmp.Or(limit.Err(), err), out[max(0, len(out)-1000):])
+	stdout, stderr := capture{limit: 1 << 20}, capture{limit: 1000}
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		return nil, fmt.Errorf("%w\n%s", cmp.Or(limit.Err(), err), stderr.data)
 	}
-	return out, nil
+	return stdout.data, nil
 }
 
 // openLink gives a link to the app that handles it. On macOS, only a web page takes the focus.
@@ -245,7 +319,7 @@ func (a agent) ready(server string) error {
 	defer cancel()
 	text, _ := output(limit, a.Client, "--version")
 	return call(server, a.Token, "POST", "ready", map[string]string{
-		"cli": version(), "system": runtime.GOOS + "/" + runtime.GOARCH, "agent": regexp.MustCompile(`\d+\.\d+\.\d+`).FindString(string(text)),
+		"cli": version(), "system": runtime.GOOS + "/" + runtime.GOARCH, "agent": regexp.MustCompile(`\b\d{1,6}\.\d{1,6}\.\d{1,6}\b`).FindString(string(text)),
 	}, nil)
 }
 

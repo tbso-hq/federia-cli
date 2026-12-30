@@ -43,11 +43,24 @@ func TestMain(m *testing.M) {
 	}
 	line := name + " " + strings.Join(os.Args[1:], " ")
 	if os.Args[1] == "--version" {
-		fmt.Println(name + " 1.2.3 (test)")
+		if version := os.Getenv("TEST_AGENT_VERSION"); version != "" {
+			fmt.Println(version)
+		} else {
+			fmt.Println(name + " 1.2.3 (test)")
+		}
 		os.Exit(0)
 	}
 	if name == "codex" && os.Args[1] == "exec" {
-		fmt.Printf(`{"type":"thread.started","thread_id":"%s"}`+"\n", threadID)
+		if os.Getenv("TEST_NOISY_EXEC") != "" {
+			fmt.Fprintln(os.Stderr, `{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}`)
+			fmt.Println("starting")
+			fmt.Println(`{"type":"item.completed","thread_id":"33333333-3333-4333-8333-333333333333"}`)
+		}
+		id := threadID
+		if os.Getenv("TEST_BAD_THREAD") != "" {
+			id = strings.Repeat("-", 36)
+		}
+		fmt.Printf(`{"type":"thread.started","thread_id":"%s"}`+"\n", id)
 	}
 	if name == "codex" && os.Args[1] == "app-server" { // answers until its input closes, like the real one
 		for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
@@ -227,12 +240,21 @@ func fakeApp(t *testing.T, message string) *string {
 	openLink = func(link string) error {
 		opened = link
 		line, _ := json.Marshal(message)
-		return writeFile(filepath.Join(filepath.Dir(folder()), ".codex", "sessions", "2026", "12", "24", "rollout-"+threadID+".jsonl"), string(line))
+		events := `{"type":"session_meta","payload":{"id":"` + threadID + `"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"creation"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"creation"}}
+`
+		if os.Getenv("TEST_QUEUED") == "" {
+			events += `{"type":"event_msg","payload":{"type":"task_started","turn_id":"wake"}}` + "\n"
+		}
+		events += `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":` + string(line) + `}]}}` + "\n"
+		return writeFile(filepath.Join(filepath.Dir(folder()), ".codex", "sessions", "2026", "12", "24", "rollout-"+threadID+".jsonl"), events)
 	}
 	return &opened
 }
 
 func TestATaskStartsCodexInTheApp(t *testing.T) {
+	t.Setenv("TEST_NOISY_EXEC", "1")
 	tempHome(t)
 	bin, server := fakeAgents(t, "codex"), newServer(t)
 	message := fmt.Sprintf(prompt, testTask)
@@ -240,7 +262,7 @@ func TestATaskStartsCodexInTheApp(t *testing.T) {
 	if err := (agent{"codex", "secret"}).poll(server.URL); err != nil {
 		t.Fatal(err)
 	}
-	want := "codex login status\ncodex exec -c notify=[] -c mcp_servers.federia.enabled=false --skip-git-repo-check --json -- Federia - Design --team (rm) (reply OK)\n" +
+	want := "codex login status\ncodex exec -c notify=[] -c mcp_servers.federia.enabled=false --skip-git-repo-check --json -- Reply OK\n" +
 		"codex queue --thread " + threadID + " --message " + message + "\n" +
 		`codex app-server {"id":2,"method":"thread/name/set","params":{"name":"Federia - Design --team (rm)","threadId":"` + threadID + `"}}` + "\n"
 	if got := started(bin); got != want {
@@ -334,11 +356,38 @@ func TestASignedOutAgentIsNotStarted(t *testing.T) {
 	}
 }
 
+func TestCodexRejectsInvalidThread(t *testing.T) {
+	tempHome(t)
+	bin, server := fakeAgents(t, "codex"), newServer(t)
+	t.Setenv("TEST_BAD_THREAD", "1")
+	fakeApp(t, fmt.Sprintf(prompt, testTask))
+	if err := (agent{"codex", "secret"}).poll(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(started(bin), "codex queue") || !strings.Contains(server.all(), "open_failed") {
+		t.Fatalf("%s\n%s", started(bin), server.all())
+	}
+}
+
+func TestReadyOmitsOversizedVersion(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "codex")
+	server := newServer(t)
+	t.Setenv("TEST_AGENT_VERSION", "codex 1234567.2.3")
+	if err := (agent{"codex", "secret"}).ready(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(server.all(), `"agent":""`) {
+		t.Fatal(server.all())
+	}
+}
+
 func TestAMessageTheAppNeverStartsIsReported(t *testing.T) {
 	tempHome(t)
 	server := newServer(t)
 	fakeAgents(t, "codex")
-	fakeApp(t, "nothing yet")
+	t.Setenv("TEST_QUEUED", "1")
+	fakeApp(t, fmt.Sprintf(prompt, testTask))
 	if err := (agent{"codex", "secret"}).poll(server.URL); err != nil {
 		t.Fatal(err)
 	}
