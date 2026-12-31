@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +49,7 @@ func TestWakeCapacity(t *testing.T) {
 			defer server.Close()
 			poll := func() {
 				t.Helper()
-				if err := (agent{name, "secret"}).poll(server.URL); err != nil {
+				if err := (agent{name, "secret"}).poll(server.URL); err != nil && !errors.Is(err, errCapacityFull) {
 					t.Fatal(err)
 				}
 			}

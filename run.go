@@ -279,7 +279,7 @@ func output(limit context.Context, dir, client string, args ...string) ([]byte, 
 		}
 	}
 	if err := command.Run(); err != nil {
-		if launch && command.Process == nil {
+		if launch && !errors.Is(err, exec.ErrWaitDelay) {
 			_ = os.Remove(folder(client+"-wakes", filepath.Base(dir)))
 		}
 		details := stderr.data
@@ -307,6 +307,7 @@ var openLink = func(address string) error {
 
 var errBusy = errors.New("connection settings are busy, try again")
 var errRunning = errors.New("federia run is already running. Stop the background service before running it here")
+var errCapacityFull = errors.New("capacity full: four sessions are still active")
 
 func lockRun(path string) (*os.File, error) {
 	file, err := tryLock(path)
@@ -373,7 +374,7 @@ func run() error {
 // wait keeps one request open, which the server answers when a task arrives, and starts tasks one after the other.
 // After an error it waits longer each time, for a random part, so that computers never come back all at once.
 func (a agent) wait(server string) {
-	ready := false
+	ready, saturated := false, false
 	for pause := pollPause; ; time.Sleep(pause/2 + mathrand.N(pause)) {
 		began, err := time.Now(), error(nil)
 		if !ready {
@@ -381,7 +382,27 @@ func (a agent) wait(server string) {
 			ready = err == nil
 		}
 		if err == nil {
-			err = a.poll(server)
+			ok, availabilityErr := a.available()
+			err = availabilityErr
+			if err == nil && !ok {
+				err = errCapacityFull
+			}
+			if err == nil {
+				if saturated {
+					log.Printf("%s: capacity available; polling for tasks", a.Client)
+					saturated = false
+					pause = pollPause
+				}
+				err = a.poll(server)
+			}
+		}
+		if errors.Is(err, errCapacityFull) {
+			if !saturated {
+				log.Printf("%s: %v; waiting for a session to finish", a.Client, err)
+			}
+			saturated = true
+			pause = min(2*pause, longPause)
+			continue
 		}
 		if errors.Is(err, errRefused) {
 			if pause != time.Hour {
@@ -413,6 +434,9 @@ func (a agent) ready(server string) error {
 
 func (a agent) poll(server string) error {
 	if ok, err := a.available(); !ok {
+		if err == nil {
+			err = errCapacityFull
+		}
 		return err
 	}
 	var list struct {
@@ -430,6 +454,9 @@ func (a agent) poll(server string) error {
 			return errors.New("unexpected answer from the server")
 		}
 		if ok, err := a.available(); !ok {
+			if err == nil {
+				err = errCapacityFull
+			}
 			return errors.Join(failed, err)
 		}
 		if err := a.wake(server, "deliveries/"+d.ID, d.Task); err != nil {
