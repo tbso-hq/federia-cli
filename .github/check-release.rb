@@ -8,8 +8,8 @@ verify = release.fetch("verify").fetch("steps").map { |step| step["run"] }.compa
 abort "Check the version and main tip before building" unless
   verify.include?("git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main") &&
   verify.include?('[[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]') &&
-  verify.include?('[[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]]') &&
-  verify.include?("git merge-base --is-ancestor HEAD origin/main")
+  verify.include?('[[ "$(git rev-parse HEAD)" == "$(git rev-parse refs/remotes/origin/main)" ]]') &&
+  verify.include?("git merge-base --is-ancestor HEAD refs/remotes/origin/main")
 
 abort "Require the complete check workflow before publishing" unless
   release.dig("checks", "needs") == "verify" &&
