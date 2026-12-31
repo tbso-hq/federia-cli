@@ -15,6 +15,9 @@ import (
 )
 
 func TestTaskFolders(t *testing.T) {
+	// Four race-instrumented subprocesses share each Codex launch deadline.
+	// Skip their exit sleeps while keeping race detection enabled.
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	tempHome(t)
 	home := filepath.Dir(folder())
 	t.Setenv("RECORD_WORK_DIR", filepath.Join(home, ".claude"))
@@ -26,9 +29,18 @@ func TestTaskFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, client := range []string{"claude", "claude", "codex", "codex"} {
+	// A version probe runs in the settings folder, outside any task.
+	if err := (agent{"codex", "secret"}).ready(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	for i, client := range []string{"claude", "claude", "codex", "codex"} {
 		if err := (agent{client, "secret"}).poll(server.URL); err != nil {
 			t.Fatal(err)
+		}
+		// A successful poll can also mean the server accepted a failure report.
+		calls := server.all()
+		if strings.Contains(calls, "/failed") || strings.Count(calls, "/dispatched") != i+1 {
+			t.Fatalf("launch %d (%s) was not dispatched:\n%s", i+1, client, calls)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(bin, "dirs"))
@@ -75,7 +87,9 @@ func TestTaskFolders(t *testing.T) {
 }
 
 func recordWorkingFolder(folder, name string) {
-	if os.Getenv("RECORD_WORK_DIR") != "" && (os.Args[1] == "--bg" || name == "codex" && os.Args[1] != "login") {
+	taskCommand := name == "claude" && os.Args[1] == "--bg" ||
+		name == "codex" && slices.Contains([]string{"exec", "queue", "app-server"}, os.Args[1])
+	if os.Getenv("RECORD_WORK_DIR") != "" && taskCommand {
 		dir, _ := os.Getwd()
 		f, _ := os.OpenFile(filepath.Join(folder, "dirs"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 		fmt.Fprintln(f, dir)
