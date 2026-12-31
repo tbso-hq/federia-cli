@@ -543,6 +543,10 @@ func missingOrMalformedConfig(err error) bool {
 	return os.IsNotExist(err) || err != nil && strings.HasPrefix(err.Error(), "invalid config.json,")
 }
 
+func isLinkedConfigLocationError(err error) bool {
+	return errors.Is(err, errLinkedConfig) || err != nil && err.Error() == "expected a directory at ~/.federia"
+}
+
 func sameConnectionState(a, b config) bool {
 	a.Disconnecting, b.Disconnecting = false, false
 	a.Unreadable, b.Unreadable = false, false
@@ -755,6 +759,7 @@ func disconnect() error {
 	}
 	settings, _, readErr := loadStrict()
 	settings.Unreadable = missingOrMalformedConfig(readErr)
+	linkedLocation := isLinkedConfigLocationError(readErr)
 	if marker, _, markerErr := loadDisconnectMarker(); markerErr == nil {
 		marker.Unreadable = marker.Unreadable || settings.Unreadable
 		settings, readErr = marker, nil
@@ -807,6 +812,9 @@ func disconnect() error {
 			same = missingOrMalformedConfig(currentErr)
 		} else {
 			same = readErr == nil && currentErr == nil && sameConnectionState(settings, current)
+		}
+		if linkedLocation && isLinkedConfigLocationError(currentErr) {
+			same = true
 		}
 		if !same {
 			problems = append(problems, errChanged)

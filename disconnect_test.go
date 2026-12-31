@@ -237,6 +237,73 @@ func TestDisconnectLeavesLinkedFolderAlone(t *testing.T) {
 	}
 }
 
+func checkDisconnectMarkerCleared(t *testing.T) {
+	t.Helper()
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("disconnect marker remains after linked-location cleanup")
+	}
+	settings, _, _ := loadStrict()
+	if disconnectInProgress(settings) {
+		t.Error("linked location still reports a disconnect in progress")
+	}
+	if _, err := pairingConfig("https://federia.example"); errors.Is(err, errChanged) {
+		t.Error("pairing remains blocked after linked-location cleanup")
+	}
+}
+
+func TestDisconnectClearsMarkerForLinkedHome(t *testing.T) {
+	cleanupPrograms(t)
+	other := t.TempDir()
+	keep := filepath.Join(other, "task-123", "keep")
+	if err := writeFile(keep, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(folder()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, folder()); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	if err := disconnect(); err == nil || !strings.Contains(err.Error(), "Agents") {
+		t.Errorf("linked home cleanup: %v", err)
+	}
+	if _, err := os.Lstat(folder()); err != nil {
+		t.Error("removed linked home")
+	}
+	if data, err := os.ReadFile(keep); err != nil || string(data) != "saved" {
+		t.Error("changed files through linked home")
+	}
+	checkDisconnectMarkerCleared(t)
+}
+
+func TestDisconnectClearsMarkerForLinkedConfig(t *testing.T) {
+	cleanupPrograms(t)
+	target := filepath.Join(t.TempDir(), "config.json")
+	contents := `{"server":"https://federia.example","agents":[]}`
+	if err := os.WriteFile(target, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, folder("config.json")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	if err := disconnect(); err == nil || !strings.Contains(err.Error(), "Agents") || errors.Is(err, errChanged) {
+		t.Errorf("linked config cleanup: %v", err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != contents {
+		t.Error("changed the linked config target")
+	}
+	if _, err := os.Lstat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("linked config remains after local cleanup")
+	}
+	checkDisconnectMarkerCleared(t)
+}
+
 func TestDisconnectRevokesPendingSetup(t *testing.T) {
 	log := cleanupPrograms(t)
 	server := newServer(t)
