@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -759,6 +760,125 @@ func TestDisconnectRecoversCleanupMarker(t *testing.T) {
 	}
 	if !strings.Contains(server.all(), "DELETE connection Bearer old") || !strings.Contains(server.all(), "DELETE connection Bearer historic") {
 		t.Error("recovery did not revoke all saved credentials")
+	}
+}
+
+func TestDisconnectSkipsPendingRevokeRewrite(t *testing.T) {
+	log := cleanupPrograms(t)
+	historic := agent{"claude", "historic"}
+	var calls atomic.Int32
+	firstStarted, secondStarted := make(chan struct{}), make(chan struct{})
+	releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer historic" {
+			t.Error("unexpected credential")
+		}
+		switch calls.Add(1) {
+		case 1:
+			close(firstStarted)
+			<-releaseFirst
+		case 2:
+			close(secondStarted)
+			<-releaseSecond
+		default:
+			t.Error("unexpected extra revocation")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	settings := config{Server: server.URL, PendingRevoke: []agent{historic}, PendingMCP: []string{"claude"}}
+	if err := saveConfigAtomic(settings); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(folder("config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	helperDone := make(chan struct{})
+	go func() {
+		revokePending(server.URL)
+		close(helperDone)
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pending revocation did not start")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- disconnect() }()
+	select {
+	case <-secondStarted:
+	case <-time.After(5 * time.Second):
+		close(releaseFirst)
+		t.Fatal("disconnect did not start its revocation")
+	}
+	close(releaseFirst)
+	<-helperDone
+	current, currentBytes, readErr := loadStrict()
+	preserved := readErr == nil && slices.Contains(current.PendingRevoke, historic) && bytes.Equal(currentBytes, before)
+	_, markerErr := os.Stat(disconnectMarker())
+	close(releaseSecond)
+	disconnectErr := <-stopped
+	if !preserved {
+		t.Error("pending revocation rewrote config during disconnect")
+	}
+	if markerErr != nil {
+		t.Errorf("disconnect marker during revocation: %v", markerErr)
+	}
+	if disconnectErr != nil {
+		t.Errorf("disconnect after pending revocation: %v", disconnectErr)
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("disconnect left connection settings")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("disconnect left its marker")
+	}
+	callsLog, _ := os.ReadFile(log)
+	if got := strings.Count(string(callsLog), "mcp logout federia"); got != 1 {
+		t.Errorf("client logouts: %d, want 1", got)
+	}
+}
+
+func TestDisconnectRecoversMalformedSnapshot(t *testing.T) {
+	cleanupPrograms(t)
+	if err := os.WriteFile(folder("config.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	savePairStoredMarker(t, pairStoredConfig{Disconnecting: true, Unreadable: true})
+	err := disconnect()
+	if err == nil || !strings.Contains(err.Error(), "Agents") || errors.Is(err, errChanged) {
+		t.Errorf("malformed snapshot recovery: %v", err)
+	}
+	if _, err := os.Stat(folder()); !os.IsNotExist(err) {
+		t.Error("malformed settings remain after recovery")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("malformed snapshot still blocks reconnection")
+	}
+}
+
+func TestDisconnectPreservesConfigAfterMalformedSnapshot(t *testing.T) {
+	log := cleanupPrograms(t)
+	server := newServer(t)
+	replacement := config{Server: server.URL, Agents: []agent{{"claude", "new"}}, PendingMCP: []string{"claude"}}
+	if err := saveConfigAtomic(replacement); err != nil {
+		t.Fatal(err)
+	}
+	savePairStoredMarker(t, pairStoredConfig{Disconnecting: true, Unreadable: true})
+	if err := disconnect(); !errors.Is(err, errChanged) {
+		t.Errorf("disconnect with a newer valid config: %v", err)
+	}
+	settings, _, err := loadStrict()
+	if err != nil || !slices.Equal(settings.Agents, replacement.Agents) || settings.Server != replacement.Server {
+		t.Errorf("newer valid config was changed: %+v, %v", settings, err)
+	}
+	calls, _ := os.ReadFile(log)
+	if strings.Contains(string(calls), "mcp logout") {
+		t.Error("disconnect logged out the newer client entry")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("stale malformed snapshot still blocks the newer config")
 	}
 }
 

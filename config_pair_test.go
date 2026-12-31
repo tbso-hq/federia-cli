@@ -292,6 +292,7 @@ type pairStoredConfig struct {
 	PendingRevoke []agent  `json:"pending_revoke,omitempty"`
 	PendingMCP    []string `json:"pending_mcp"`
 	Disconnecting bool     `json:"disconnecting,omitempty"`
+	Unreadable    bool     `json:"unreadable,omitempty"`
 }
 
 func savePairStoredConfig(t *testing.T, settings pairStoredConfig) {
@@ -301,6 +302,17 @@ func savePairStoredConfig(t *testing.T, settings pairStoredConfig) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(folder("config.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func savePairStoredMarker(t *testing.T, settings pairStoredConfig) {
+	t.Helper()
+	data, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(disconnectMarker(), data, 0600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -577,6 +589,91 @@ exit 0
 	}
 	if counts["Bearer token-1"] != 1 || counts["Bearer token-2"] != 0 {
 		t.Errorf("revoked credentials: %v", counts)
+	}
+}
+
+func TestPairRefusalRevocationReleasesSettingsLock(t *testing.T) {
+	for _, refusal := range []string{"missing approval", "disconnect marker", "different server"} {
+		t.Run(refusal, func(t *testing.T) {
+			tempHome(t)
+			started, release := make(chan struct{}), make(chan struct{})
+			revoked := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-release
+				revoked <- r.Header.Get("Authorization")
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+			approval := folder(".approval-test")
+			switch refusal {
+			case "missing approval":
+				if err := saveConfigAtomic(config{Server: server.URL}); err != nil {
+					t.Fatal(err)
+				}
+			case "disconnect marker":
+				if err := saveConfigAtomic(config{Server: server.URL}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := saveDisconnectMarker(config{Server: server.URL, Disconnecting: true}); err != nil {
+					t.Fatal(err)
+				}
+			case "different server":
+				if err := saveConfigAtomic(config{Server: "https://other.example", Agents: []agent{{"claude", "old"}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if refusal != "missing approval" {
+				if err := os.WriteFile(approval, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			newAgent := pairedAgent{Provider: "claude", Token: "new", Address: server.URL + "/mcp/machine/new"}
+			result := make(chan error, 1)
+			go func() { result <- savePending(server.URL, []string{"claude"}, []pairedAgent{newAgent}, approval) }()
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				close(release)
+				t.Fatal("refusal did not start credential revocation")
+			}
+			start := time.Now()
+			lock, lockErr := lockSettings()
+			elapsed := time.Since(start)
+			if lock != nil {
+				_ = lock.Close()
+			}
+			close(release)
+			err := <-result
+			if lockErr != nil || elapsed > 2*time.Second {
+				t.Errorf("settings lock during refusal revocation: %v after %v", lockErr, elapsed)
+			}
+			if token := <-revoked; token != "Bearer new" {
+				t.Errorf("revoked credential: %q", token)
+			}
+			if refusal == "different server" {
+				if err == nil || !strings.Contains(err.Error(), "already connected to another server") {
+					t.Errorf("original pairing error: %v", err)
+				}
+			} else if !errors.Is(err, errChanged) {
+				t.Errorf("original refusal error: %v", err)
+			}
+		})
+	}
+}
+
+func TestPairRefusesExternalMarkerWithoutConfig(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	server := newServer(t)
+	if _, err := saveDisconnectMarker(config{Server: server.URL, Disconnecting: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pair(server.URL, []string{"claude"}); !errors.Is(err, errChanged) {
+		t.Errorf("pairing with only an external marker: %v", err)
+	}
+	if calls := server.all(); calls != "" {
+		t.Errorf("pairing contacted the server before refusing the marker:\n%s", calls)
 	}
 }
 

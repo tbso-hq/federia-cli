@@ -47,6 +47,7 @@ type config struct {
 	PendingRevoke []agent  `json:"pending_revoke,omitempty"` // superseded credentials awaiting revocation, never used by run
 	PendingMCP    []string `json:"pending_mcp"`              // MCP entries installed before setup finished
 	Disconnecting bool     `json:"disconnecting,omitempty"`
+	Unreadable    bool     `json:"unreadable,omitempty"`
 }
 
 type agent struct {
@@ -306,11 +307,11 @@ func pollApproval(ctx context.Context, server, secret string) ([]pairedAgent, er
 
 func pairingConfig(server string) (config, error) {
 	settings, _, err := loadStrict()
+	if disconnectInProgress(settings) {
+		return config{}, errChanged
+	}
 	if os.IsNotExist(err) || errors.Is(err, errLinkedConfig) {
 		return config{}, nil
-	}
-	if err == nil && settings.Disconnecting {
-		return config{}, errChanged
 	}
 	if err == nil && settings.Server != server && len(settings.Agents)+len(settings.PendingSetup)+len(settings.PendingRevoke) > 0 {
 		return config{}, errors.New("already connected to another server, run federia disconnect first")
@@ -443,16 +444,20 @@ func savePending(server string, clients []string, agents []pairedAgent, approval
 		return revoke(err)
 	}
 	defer lock.Close()
+	revokeUnlocked := func(cause error) error {
+		_ = lock.Close()
+		return revoke(cause)
+	}
 	if _, err := os.Lstat(approval); err != nil {
-		return revoke(errChanged)
+		return revokeUnlocked(errChanged)
 	}
 	// Another connection may have changed while the browser was open.
 	before, err := pairingConfig(server)
 	if err != nil {
-		return revoke(err)
+		return revokeUnlocked(err)
 	}
 	if disconnectInProgress(before) {
-		return revoke(errChanged)
+		return revokeUnlocked(errChanged)
 	}
 	settings := config{Server: server, Path: os.Getenv("PATH"), PendingMCP: []string{}}
 	current := make([]agent, 0, len(agents))
@@ -486,7 +491,7 @@ func savePending(server string, clients []string, agents []pairedAgent, approval
 	}
 	settings.PendingSetup = append(settings.PendingSetup, current...)
 	if err := saveConfigAtomic(settings); err != nil {
-		return revoke(err)
+		return revokeUnlocked(err)
 	}
 	return restartAfterSave(settings)
 }
@@ -524,7 +529,7 @@ func revokePending(server string) {
 		}
 		current, _, err := loadStrict()
 		index := slices.Index(current.PendingRevoke, a)
-		if err == nil && current.Server == server && index >= 0 {
+		if err == nil && !disconnectInProgress(current) && current.Server == server && index >= 0 {
 			current.PendingRevoke = slices.Delete(current.PendingRevoke, index, index+1)
 			_ = saveConfigAtomic(current)
 		}
@@ -534,8 +539,13 @@ func revokePending(server string) {
 
 func disconnectMarker() string { return folder() + ".disconnect" }
 
+func missingOrMalformedConfig(err error) bool {
+	return os.IsNotExist(err) || err != nil && strings.HasPrefix(err.Error(), "invalid config.json,")
+}
+
 func sameConnectionState(a, b config) bool {
 	a.Disconnecting, b.Disconnecting = false, false
+	a.Unreadable, b.Unreadable = false, false
 	aJSON, aErr := json.Marshal(a)
 	bJSON, bErr := json.Marshal(b)
 	return aErr == nil && bErr == nil && bytes.Equal(aJSON, bJSON)
@@ -744,10 +754,10 @@ func disconnect() error {
 		return err
 	}
 	settings, _, readErr := loadStrict()
-	recovered := false
+	settings.Unreadable = missingOrMalformedConfig(readErr)
 	if marker, _, markerErr := loadDisconnectMarker(); markerErr == nil {
+		marker.Unreadable = marker.Unreadable || settings.Unreadable
 		settings, readErr = marker, nil
-		recovered = true
 	}
 	settings.Disconnecting = true
 	if _, markErr := saveDisconnectMarker(settings); markErr != nil {
@@ -792,12 +802,11 @@ func disconnect() error {
 		problems = append(problems, lockErr)
 	} else {
 		current, _, currentErr := loadStrict()
-		same := readErr == nil && currentErr == nil && sameConnectionState(settings, current)
-		if recovered && os.IsNotExist(currentErr) {
-			same = true
-		}
-		if readErr != nil && currentErr != nil && os.IsNotExist(readErr) == os.IsNotExist(currentErr) {
-			same = true
+		same := false
+		if settings.Unreadable {
+			same = missingOrMalformedConfig(currentErr)
+		} else {
+			same = readErr == nil && currentErr == nil && sameConnectionState(settings, current)
 		}
 		if !same {
 			problems = append(problems, errChanged)
