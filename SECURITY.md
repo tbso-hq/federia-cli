@@ -6,7 +6,7 @@ Report suspected vulnerabilities through [GitHub private reporting](https://gith
 
 A person who can assign a task to your agent can start a conversation on this computer. The agent can use files, tools and connectors available under your permissions. A separate working folder does not restrict access to the rest of the computer. Treat task text as untrusted input and review automatic approval settings before connecting.
 
-[The launch code](run.go) puts a validated task ID in a fixed message. It uses a filtered space name or case title to name the conversation. The agent fetches the actual instructions through its own Federia MCP connection.
+[The launch code](cmd/federia/run.go) puts a validated task ID in a fixed message. It uses a filtered space name or case title to name the conversation. The agent fetches the actual instructions through its own Federia MCP connection.
 
 For Claude Code, the CLI enables `get_task` and `complete_task` without an additional tool approval. These permissions apply to any task the agent can access. If the space permits automatic sharing, `complete_task` can send the result to the task sender immediately. The message asks the agent to get your agreement before sending or publishing anything else. That instruction depends on the agent following it. Other tools follow your client settings. Claude Code uses user settings and skips project and local settings.
 
@@ -24,7 +24,7 @@ The installers download a binary and checksums from GitHub. The installed CLI se
 
 The CLI includes its version in the user agent. Its bridge requests carry no task briefs, prompts, results, file paths or raw error text. Claude Code and Codex communicate separately with their providers and Federia. Codex starts a short initial turn before the task message. Claude can use Remote Control to display the session.
 
-To trace the requests, inspect [server.go](server.go) and the calls in [connect.go](connect.go), [run.go](run.go) and [disconnect.go](disconnect.go). From a Git checkout, list the calls with the following command.
+To trace the requests, inspect [server.go](cmd/federia/server.go) and the calls in [connect.go](cmd/federia/connect.go), [run.go](cmd/federia/run.go) and [disconnect.go](cmd/federia/disconnect.go). From a Git checkout, list the calls with the following command.
 
 ```sh
 git grep -nE '(call(Context)?|client\.Do)\(' -- '*.go' ':!*_test.go'
@@ -32,17 +32,17 @@ git grep -nE '(call(Context)?|client\.Do)\(' -- '*.go' ':!*_test.go'
 
 ## Local access and credentials
 
-- [Configuration](config.go) lives in `~/.federia/config.json`. It includes the saved command search path and tokens for active, unfinished and superseded connections. On Unix the CLI sets directory mode `0700` and file mode `0600` when saving. On Windows access depends on the permissions inherited from your profile. Keep this directory private.
-- A connection token can list waiting task IDs, receive delivery identifiers and the space name or case title, report launches and revoke that connection. It cannot retrieve task briefs or client MCP credentials. [Client commands](clients.go) handle sign-in and the Federia MCP entry.
-- To confirm launches, [run.go](run.go) reads Claude session metadata from `~/.claude/sessions/` and scans the matching Codex transcript under `~/.codex/sessions/` for the queued turn. [capacity.go](capacity.go) also checks Claude session metadata. The CLI keeps counters in `claude-wakes/` and `codex-wakes/` under `~/.federia/`. Background logs in `run.log` may contain task IDs, local paths and client diagnostics.
-- [Task folders](tasks.go) under `~/.federia/tasks/` are temporary. A listener restart can remove folders for Claude processes known to have ended. Disconnect can delete untracked folders, including Codex work, even if a conversation is still open. Tracked live Claude sessions and folders held open on Windows can delay cleanup until a later run. Save files elsewhere.
-- [Startup](autostart.go) uses a per-user LaunchAgent on macOS, a systemd user unit on Linux or a Run value on Windows. The CLI needs no administrator privileges. [Windows startup](hidden_windows.go) launches a hidden listener. [Unix](process_unix.go) and [Windows](process_windows.go) use different file locks to prevent duplicate listeners.
+- [Configuration](cmd/federia/config.go) lives in `~/.federia/config.json`. It includes the saved command search path and tokens for active, unfinished and superseded connections. On Unix the CLI sets directory mode `0700` and file mode `0600` when saving. On Windows access depends on the permissions inherited from your profile. Keep this directory private.
+- A connection token can list waiting task IDs, receive delivery identifiers and the space name or case title, report launches and revoke that connection. It cannot retrieve task briefs or client MCP credentials. [Client commands](cmd/federia/clients.go) handle sign-in and the Federia MCP entry.
+- To confirm launches, [run.go](cmd/federia/run.go) reads Claude session metadata from `~/.claude/sessions/` and scans the matching Codex transcript under `~/.codex/sessions/` for the queued turn. [capacity.go](cmd/federia/capacity.go) also checks Claude session metadata. The CLI keeps counters in `claude-wakes/` and `codex-wakes/` under `~/.federia/`. Background logs in `run.log` may contain task IDs, local paths and client diagnostics.
+- [Task folders](cmd/federia/tasks.go) under `~/.federia/tasks/` are temporary. A listener restart can remove folders for Claude processes known to have ended. Disconnect can delete untracked folders, including Codex work, even if a conversation is still open. Tracked live Claude sessions and folders held open on Windows can delay cleanup until a later run. Save files elsewhere.
+- [Startup](cmd/federia/autostart.go) uses a per-user LaunchAgent on macOS, a systemd user unit on Linux or a Run value on Windows. The CLI needs no administrator privileges. [Windows startup](cmd/federia/hidden_windows.go) launches a hidden listener. [Unix](cmd/federia/process_unix.go) and [Windows](cmd/federia/process_windows.go) use different file locks to prevent duplicate listeners.
 
 ## Revocation and recovery
 
-[Disconnect](disconnect.go) tries to disable startup, revoke wake and MCP access for every saved connection, clear local credentials and logs, and remove installed Federia entries from the clients. Existing conversations stay open and can still use other tools. The executable and any legacy `~/Federia` files remain.
+[Disconnect](cmd/federia/disconnect.go) tries to disable startup, revoke wake and MCP access for every saved connection, clear local credentials and logs, and remove installed Federia entries from the clients. Existing conversations stay open and can still use other tools. The executable and any legacy `~/Federia` files remain.
 
-A temporary `~/.federia.disconnect` file holds credentials during cleanup so an interrupted disconnect can resume. Protect it like the configuration. Empty `~/.federia.lock` and `~/.federia.disconnect.lock` files can remain. If the server is unreachable, local cleanup can finish without confirming revocation. Check Agents in Federia and the clients’ MCP settings. See [recovery instructions](TROUBLESHOOTING.md).
+A temporary `~/.federia.disconnect` file holds credentials during cleanup so an interrupted disconnect can resume. Protect it like the configuration. Empty `~/.federia.lock` and `~/.federia.disconnect.lock` files can remain. If the server is unreachable, local cleanup can finish without confirming revocation. Check Agents in Federia and the clients’ MCP settings. See [recovery instructions](docs/troubleshooting.md).
 
 ## Verify a download
 

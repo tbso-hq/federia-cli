@@ -30,7 +30,7 @@ for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/arm64 wi
   system=${target%/*} arch=${target#*/} extension=
   [ "$system" = windows ] && extension=.exe
   file="dist/federia-$system-$arch$extension"
-  CGO_ENABLED=0 GOOS=$system GOARCH=$arch go build -trimpath -buildvcs=true -o "$file" .
+  CGO_ENABLED=0 GOOS=$system GOARCH=$arch go build -trimpath -buildvcs=true -o "$file" ./cmd/federia
   # Multiple tags can point to one commit. Check the version the CLI will print.
   if [ "$version" != unreleased ] && [ "$(go version -m "$file" | awk '$1 == "mod" { print $3 }')" != "$version" ]; then
     echo "$file does not report $version" >&2
