@@ -615,7 +615,7 @@ func TestPairRefusalRevocationReleasesSettingsLock(t *testing.T) {
 				if err := saveConfigAtomic(config{Server: server.URL}); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := saveDisconnectMarker(config{Server: server.URL, Disconnecting: true}); err != nil {
+				if err := saveDisconnectMarker(config{Server: server.URL, Disconnecting: true}); err != nil {
 					t.Fatal(err)
 				}
 			case "different server":
@@ -666,7 +666,7 @@ func TestPairRefusesExternalMarkerWithoutConfig(t *testing.T) {
 	tempHome(t)
 	fakeAgents(t, "claude")
 	server := newServer(t)
-	if _, err := saveDisconnectMarker(config{Server: server.URL, Disconnecting: true}); err != nil {
+	if err := saveDisconnectMarker(config{Server: server.URL, Disconnecting: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := pair(server.URL, []string{"claude"}); !errors.Is(err, errChanged) {

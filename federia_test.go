@@ -504,8 +504,28 @@ func TestConnectingOneAgentKeepsTheOther(t *testing.T) {
 	}
 }
 
+// Production listeners end with their process. Give each test that starts
+// one its own process so a retry cannot reach a later test's server or home.
+func inListenerProcess(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("TEST_LISTENER") == t.Name() {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "TEST_LISTENER="+t.Name(), "GORACE=atexit_sleep_ms=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return false
+}
+
 // A computer whose access was removed must not keep knocking at the door.
 func TestARefusedAgentStopsAsking(t *testing.T) {
+	if !inListenerProcess(t) {
+		return
+	}
 	tempHome(t)
 	fakeAgents(t, "claude")
 	var requests atomic.Int32
@@ -526,6 +546,9 @@ func TestARefusedAgentStopsAsking(t *testing.T) {
 }
 
 func TestSlowRefusalStopsPolling(t *testing.T) {
+	if !inListenerProcess(t) {
+		return
+	}
 	tempHome(t)
 	fakeAgents(t, "claude")
 	var requests atomic.Int32
@@ -554,6 +577,9 @@ func TestSlowRefusalStopsPolling(t *testing.T) {
 
 // Some networks cut a request that stays open. That is not a failure: the next one opens at once.
 func TestACutRequestIsOpenedAgain(t *testing.T) {
+	if !inListenerProcess(t) {
+		return
+	}
 	tempHome(t)
 	fakeAgents(t, "claude")
 	var requests atomic.Int32
@@ -723,6 +749,9 @@ func TestRunExcludesOtherProcesses(t *testing.T) {
 }
 
 func TestRunWaitsForTasksAndEndsOnDisconnect(t *testing.T) {
+	if !inListenerProcess(t) {
+		return
+	}
 	tempHome(t)
 	bin, server := fakeAgents(t, "claude", "codex"), newServer(t)
 	if err := pair(server.URL, []string{"claude", "codex"}); err != nil {
@@ -804,7 +833,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		return out
 	}
-	if out := command("connect", server.URL); !strings.Contains(out, "also after a restart") {
+	if out := command("connect", server.URL); !strings.Contains(out, "listen for tasks at login") {
 		t.Fatal("the background service did not start")
 	}
 	server.mu.Lock()

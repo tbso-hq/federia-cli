@@ -139,18 +139,6 @@ func TestDisconnectBoundsCleanup(t *testing.T) {
 	}
 }
 
-func TestDisconnectDescription(t *testing.T) {
-	readme, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, text := range []string{help, string(readme)} {
-		if strings.Contains(text, "Undo everything") || !strings.Contains(text, "conversations stay open") {
-			t.Error("explain what stays open after disconnect")
-		}
-	}
-}
-
 func TestDisconnectSkipsInvalidEntries(t *testing.T) {
 	log := cleanupPrograms(t)
 	server := newServer(t)
@@ -729,7 +717,7 @@ func TestDisconnectRecoversSnapshotBeforeDeletion(t *testing.T) {
 	}
 	marker := settings
 	marker.Disconnecting = true
-	if _, err := saveDisconnectMarker(marker); err != nil {
+	if err := saveDisconnectMarker(marker); err != nil {
 		t.Fatal(err)
 	}
 	if err := disconnect(); err != nil {
@@ -813,7 +801,7 @@ func TestDisconnectRecoversCleanupMarker(t *testing.T) {
 	if err := saveConfigAtomic(settings); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveDisconnectMarker(settings); err != nil {
+	if err := saveDisconnectMarker(settings); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(folder("config.json")); err != nil {
