@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- Claude Code users can review workspace trust during setup or run `federia setup-claude` after updating. Existing connections stay in place.
 - Help and invalid arguments leave your connections and task files untouched. On older versions, use only the top-level `federia --help` for help. Extra arguments after `disconnect` can trigger a real disconnect.
 - A failed Claude welcome conversation no longer prevents background startup. If sign-in stops partway through setup, the CLI explains how to retry or revoke access.
 - Release builds verify that the tag, executable version and installers agree.

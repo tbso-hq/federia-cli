@@ -287,6 +287,9 @@ func output(limit context.Context, dir, client string, args ...string) ([]byte, 
 		if len(details) == 0 {
 			details = stdout.data[max(0, len(stdout.data)-stderr.limit):]
 		}
+		if client == "claude" && launch && bytes.Contains(details, []byte("Workspace not trusted")) {
+			return nil, fmt.Errorf("Workspace not trusted. Run federia setup-claude in a terminal to review %s, then request another wake (%w)", folder("tasks"), err)
+		}
 		return nil, fmt.Errorf("%w\n%s", cmp.Or(limit.Err(), err), details)
 	}
 	return stdout.data, nil

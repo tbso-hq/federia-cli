@@ -14,6 +14,7 @@ const (
 	help          = `federia %s
 
   federia connect [claude|codex] [server-url]  Set up agents and start listening at login
+  federia setup-claude                         Open Claude Code to review trust for the task folders
   federia run                                  Listen in this terminal if the background service is stopped
   federia disconnect                           Revoke access for all connected agents and clear local settings
   federia --version                            Print the installed version
@@ -38,7 +39,7 @@ func dispatch(args []string) error {
 	command, rest := args[0], args[1:]
 	if len(rest) == 1 && (rest[0] == "--help" || rest[0] == "-h") {
 		switch command {
-		case "connect", "run", "disconnect":
+		case "connect", "setup-claude", "run", "disconnect":
 			fmt.Printf(help, version())
 			return nil
 		}
@@ -58,6 +59,10 @@ func dispatch(args []string) error {
 			restartListener = startHidden
 		}
 		return connect(name, server)
+	case "setup-claude":
+		if len(rest) == 0 {
+			return setupClaude()
+		}
 	case "run":
 		if len(rest) == 0 {
 			return run()

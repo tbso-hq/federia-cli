@@ -27,6 +27,7 @@ if (Test-Path $program) { Move-Item $program "$program.old" }
 Move-Item $download $program
 Write-Host "Installed $program ($version)."
 if (Test-Path (Join-Path $env:USERPROFILE '.federia\config.json')) {
+  Write-Host "If you use Claude Code, review task folder trust once with & `"$program`" setup-claude"
   Write-Host 'To restart the background service with this update, sign out and back in to Windows.'
 } else {
   Write-Host "Next, run:`n`n& `"$program`" connect"

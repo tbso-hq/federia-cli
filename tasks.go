@@ -9,16 +9,19 @@ import (
 	"strings"
 )
 
+func ensureTaskRoot() error {
+	if err := os.MkdirAll(folder("tasks"), 0700); err != nil {
+		return err
+	}
+	return checkTaskRoot()
+}
+
 // Never reuse a task folder, even when the same delivery is retried.
 func newTaskFolder() (string, error) {
-	root := folder("tasks")
-	if err := os.MkdirAll(root, 0700); err != nil {
+	if err := ensureTaskRoot(); err != nil {
 		return "", err
 	}
-	if err := checkTaskRoot(); err != nil {
-		return "", err
-	}
-	return os.MkdirTemp(root, "task-")
+	return os.MkdirTemp(folder("tasks"), "task-")
 }
 
 func checkTaskRoot() error {

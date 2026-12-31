@@ -43,6 +43,12 @@ Enter the code from your terminal in the browser within ten minutes. Sign in to 
 
 After a successful setup, the CLI listens in the background and starts again at login. Keep the executable in place. If one client fails, another may already be active. [Retry setup or disconnect](TROUBLESHOOTING.md#setup-stopped).
 
+**Claude Code workspace trust**
+
+During interactive setup, Claude Code opens in `~/.federia/tasks`. Check the path and approve only if you trust this folder and its task subfolders. Type `/exit` to continue. Each task still starts in a fresh subfolder.
+
+Already connected? If you have not reviewed that folder, run `~/.local/bin/federia setup-claude` or `& "$env:LOCALAPPDATA\Federia\federia.exe" setup-claude` in PowerShell. This keeps your existing connections.
+
 ## When a task arrives
 
 The CLI sends the agent a [fixed message](run.go) with the task ID. The agent retrieves the task through its own Federia connection. Conversations use your existing Claude or OpenAI plan.
@@ -59,6 +65,7 @@ The installer leaves your `PATH` unchanged. Use the full path above unless the i
 | Command | Effect |
 | --- | --- |
 | `federia connect` | Connect available agents and set up automatic startup for your user account. |
+| `federia setup-claude` | Open Claude Code to review workspace trust without reconnecting. |
 | `federia run` | Listen in this terminal if automatic startup failed. Only one listener can run at a time. |
 | `federia disconnect` | Request revocation for **all** connected agents, remove locally saved credentials and clean up Federia entries in the clients. Existing conversations stay open. |
 

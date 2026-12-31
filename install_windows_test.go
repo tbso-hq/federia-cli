@@ -94,7 +94,7 @@ func TestWindowsUpdate(t *testing.T) {
 		t.Fatal("failed download replaced the installed program")
 	}
 	valid.Store(true)
-	if out, err := run(); err != nil || !strings.Contains(out, "sign out and back in") {
+	if out, err := run(); err != nil || !strings.Contains(out, "sign out and back in") || !strings.Contains(out, "setup-claude") {
 		t.Fatalf("update: %v %s", err, out)
 	}
 	if data, err := os.ReadFile(program); err != nil || string(data) != update {
