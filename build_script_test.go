@@ -53,7 +53,7 @@ func TestBuildScript(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, version := range []string{"1.2.3", "v1.2", "v1.2.3-rc1", "v1.2.3'", "v1.2.3&", "v1.2.3\nv2.3.4", "v1.2.3\n", ""} {
+	for _, version := range []string{"1.2.3", "v1.2", "v1.2.3-rc1", "v1.2.3'", "v1.2.3&", "v1.2.3\nv2.3.4", "v1.2.3\n", "v01.2.3", "v1.02.3", "v1.2.03", "v00.1.2", ""} {
 		reject(version, "invalid version")
 	}
 	write("untracked", "dirty")
@@ -61,7 +61,7 @@ func TestBuildScript(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "untracked")); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []string{"v1.2.3", "v0.0.0"} {
+	for _, version := range []string{"v0.1.7", "v1.2.3", "v10.20.30", "v0.0.0"} {
 		if out, err := run("sh", "build.sh", version); err != nil {
 			t.Fatalf("%q: %v %s", version, err, out)
 		}
