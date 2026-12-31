@@ -163,6 +163,7 @@ func TestClaudeTrustRecovery(t *testing.T) {
 	script := `#!/bin/sh
 if [ "$1" = --bg ]; then
   echo "Workspace not trusted. Run claude in $PWD" >&2
+  if [ "$STALL" = yes ]; then exec /bin/sleep 10; fi
   exit 1
 fi
 `
@@ -172,6 +173,13 @@ fi
 	err := start(t.Context(), "claude", "Federia", "hello")
 	if err == nil || !strings.Contains(err.Error(), "federia setup-claude") || strings.Contains(err.Error(), "task-") || reason("claude", err) != "open_failed" {
 		t.Fatalf("expected parent workspace recovery, got %v", err)
+	}
+	t.Setenv("STALL", "yes")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err = output(ctx, t.TempDir(), "claude", "--bg")
+	if err == nil || !strings.Contains(err.Error(), "setup-claude") || reason("claude", err) != "timed_out" {
+		t.Fatalf("expected recovery advice and timeout, got %v", err)
 	}
 }
 
@@ -209,5 +217,21 @@ esac
 	calls, _ = os.ReadFile(order)
 	if strings.Count(string(calls), "review ") != 2 || strings.Count(string(calls), "welcome ") != 1 {
 		t.Fatalf("started welcome after cancellation: %s", calls)
+	}
+}
+
+func TestClaudeSetupRejectsNullDevice(t *testing.T) {
+	tempHome(t)
+	bin := fakeAgents(t, "claude")
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	stdin, stdout := os.Stdin, os.Stdout
+	defer func() { os.Stdin, os.Stdout = stdin, stdout }()
+	os.Stdin, os.Stdout = null, null
+	if err := dispatch([]string{"setup-claude"}); err == nil || !strings.Contains(err.Error(), "interactive terminal") || started(bin) != "" {
+		t.Fatalf("expected an interactive terminal requirement, got %v, %q", err, started(bin))
 	}
 }

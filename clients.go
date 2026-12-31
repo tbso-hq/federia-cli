@@ -127,13 +127,7 @@ func interactiveIn(dir, client string, args ...string) error {
 }
 
 var interactiveTerminal = func() bool {
-	for _, file := range []*os.File{os.Stdin, os.Stdout} {
-		info, err := file.Stat()
-		if err != nil || info.Mode()&os.ModeCharDevice == 0 {
-			return false
-		}
-	}
-	return true
+	return isTerminal(os.Stdin) && isTerminal(os.Stdout)
 }
 
 // Only Claude's own interactive prompt can grant workspace trust.
