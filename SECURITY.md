@@ -11,7 +11,7 @@ Read [`main.go`](main.go), [`run.go`](run.go) and [`autostart.go`](autostart.go)
 | Only fixed programs are started: `claude`, `codex`, `launchctl`, `systemctl`, `reg`, `xdg-mime`, itself, and the system command that opens a `claude://` or `codex://` link, or the page where you approve this computer | `grep -n "exec.Command" *.go`. No shell is used |
 | The server cannot choose what your agent is told | `prompt` in `run.go`: the task ID is its only variable part, and `taskID` accepts only `task-` and six characters without a vowel, or a UUID |
 | Nothing from the server reaches a command line unchecked | The MCP address must be on the server you chose. The name of the space, used as the conversation's title, keeps only letters, digits and simple punctuation: `unusual` in `run.go` |
-| Claude Code gets two additional tool permissions, `get_task` and `complete_task` | `start` and `claudeArguments` in `run.go`: all other tools follow your settings |
+| Claude Code gets two additional tool permissions, `get_task` and `complete_task`; `complete_task` submits the result and can complete immediately under automatic sharing settings | `start` and `claudeArguments` in `run.go`, and `prompt`: all other tools follow your settings |
 | No content leaves the computer | `grep -n "call(" *.go`: every request, with everything it sends. A failure is one word from the list in `reason`, in `run.go` |
 | No administrator rights | `autostart.go` writes for the current user only |
 
@@ -25,7 +25,7 @@ Each task and the Claude connection check get a fresh working folder under `~/.f
 
 ## The remaining risk
 
-A woken agent works with your files, your connectors and your own permission settings. Someone who can give it a task in Federia can make it read that task without you, and the text can try to mislead it, as any web page or email can. Your permission settings are the protection: the agent asks you wherever they make it ask, and waits. If they allow a lot without asking, tighten them before you connect. Only people in the spaces where you gave the agent access can do this.
+A woken agent works with your files, your connectors and your own permission settings. Someone who can give it a task in Federia can make it read that task without you, and the text can try to mislead it, as any web page or email can. Your permission settings are the protection: the agent asks you wherever they make it ask, and waits. In Claude Code, `get_task` and `complete_task` are pre-allowed: `complete_task` submits the result and can complete the task immediately, without another approval card, when the Space's sharing settings allow automatic submission, and its result text goes to the task sender under those settings. Every other tool follows your settings. If they allow a lot without asking, tighten them before you connect. Only people in the spaces where you gave the agent access can do this.
 
 ## Verify a download
 

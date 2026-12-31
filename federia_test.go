@@ -847,9 +847,17 @@ func TestPromptNamesOnlyTheTask(t *testing.T) {
 }
 
 func TestWakeInstructionsRespectSharingPermissions(t *testing.T) {
-	if strings.Contains(prompt, "outside Federia") || strings.Contains(prompt, "This wake approves nothing") ||
-		!strings.Contains(prompt, "including in Federia") || !strings.Contains(prompt, "wait for their agreement") {
-		t.Errorf("wake must cover sharing in Federia too: %s", prompt)
+	if strings.Contains(prompt, "outside Federia") || strings.Contains(prompt, "This wake approves nothing") {
+		t.Errorf("wake must not create an approval loophole: %s", prompt)
+	}
+	if !strings.Contains(prompt, "including in Federia") || !strings.Contains(prompt, "wait for their agreement") {
+		t.Errorf("wake must cover other sharing in Federia too: %s", prompt)
+	}
+	if !strings.Contains(prompt, "complete_task") || !strings.Contains(prompt, "automatic submission") {
+		t.Errorf("wake must explain what the pre-approved complete_task tool does: %s", prompt)
+	}
+	if strings.Contains(prompt, "Before you send or publish anything, including in Federia") {
+		t.Errorf("wake must not imply that complete_task always waits for approval: %s", prompt)
 	}
 }
 
