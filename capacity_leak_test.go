@@ -1,12 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -92,6 +97,29 @@ func TestFailedClaudeProcessReclaimsOnlyItsMarker(t *testing.T) {
 	}
 }
 
+func TestCapacityWaitDelayKeepsLiveMarker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX launcher")
+	}
+	tempHome(t)
+	bin := t.TempDir()
+	launcher := "#!/bin/sh\n/bin/sleep 2 &\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	dir, err := newTaskFolder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := output(t.Context(), dir, "claude", claudeArguments("Capacity", "message")...); !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("launch error = %v, want exec.ErrWaitDelay", err)
+	}
+	if _, err := os.Lstat(folder("claude-wakes", filepath.Base(dir))); err != nil {
+		t.Fatalf("marker for launcher with live output was removed: %v", err)
+	}
+}
+
 func TestCapacityLiveSessionsBlockStarts(t *testing.T) {
 	tempHome(t)
 	bin := fakeAgents(t, "claude")
@@ -156,10 +184,33 @@ func TestCapacityLiveSessionsBlockStarts(t *testing.T) {
 }
 
 func TestCapacityWaitLogsSaturationAndRecovers(t *testing.T) {
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	tempHome(t)
-	fakeAgents(t, "claude")
-	server := newServer(t)
-	server.deliveries = 0
+	bin := fakeAgents(t, "claude")
+	var deliveryRequests, dispatched atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/v1/bridge/")
+		switch path {
+		case "ready":
+			w.WriteHeader(http.StatusNoContent)
+		case "deliveries":
+			if deliveryRequests.Add(1) == 1 {
+				fmt.Fprintf(w, `{"deliveries":[{"delivery_id":"1","task_id":%q},{"delivery_id":"2","task_id":%q}]}`, testTask, testTask)
+			} else {
+				fmt.Fprint(w, `{"deliveries":[]}`)
+			}
+		case "deliveries/1/receipt":
+			w.WriteHeader(http.StatusNoContent)
+		case "deliveries/1/wake":
+			fmt.Fprint(w, `{"space_name":"Studio"}`)
+		case "deliveries/1/dispatched":
+			dispatched.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
 	dirs := make([]string, 4)
 	for i := range dirs {
 		dir, err := newTaskFolder()
@@ -187,10 +238,10 @@ func TestCapacityWaitLogsSaturationAndRecovers(t *testing.T) {
 	capLeakWait(t, "the saturation log", func() bool {
 		return strings.Contains(notes.String(), "capacity full")
 	})
-	if got := capLeakDeliveryCount(server.all()); got != 0 {
+	if got := deliveryRequests.Load(); got != 0 {
 		t.Fatalf("saturated waiter made %d delivery requests", got)
 	}
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(700 * time.Millisecond)
 	if got := strings.Count(notes.String(), "capacity full"); got != 1 {
 		t.Errorf("saturation logs = %d, want one per transition", got)
 	}
@@ -198,24 +249,36 @@ func TestCapacityWaitLogsSaturationAndRecovers(t *testing.T) {
 	if err := os.WriteFile(dirs[0]+".pid", []byte("2147483647\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	capLeakWait(t, "delivery polling after recovery", func() bool {
-		return capLeakDeliveryCount(server.all()) > 0
+	capLeakWait(t, "a delivery started after recovery", func() bool {
+		return dispatched.Load() == 1
 	})
-	capLeakWait(t, "the recovery log", func() bool {
-		return strings.Contains(notes.String(), "capacity available")
+	capLeakWait(t, "recovery followed by delivery-driven saturation", func() bool {
+		text := notes.String()
+		return strings.Count(text, "capacity available") == 1 && strings.Count(text, "capacity full") == 2
 	})
+	text := notes.String()
+	if recovered, full := strings.Index(text, "capacity available"), strings.LastIndex(text, "capacity full"); recovered < 0 || full < recovered {
+		t.Errorf("recovery and new saturation logged out of order:\n%s", text)
+	}
+	if got := deliveryRequests.Load(); got != 1 {
+		t.Errorf("delivery requests = %d, want 1", got)
+	}
+	if got := strings.Count(started(bin), "claude --bg "); got != 1 {
+		t.Errorf("started deliveries = %d, want 1", got)
+	}
+	if entries, err := os.ReadDir(folder("claude-wakes")); err != nil || len(entries) != 4 {
+		t.Errorf("capacity markers after delivery = %d, %v; want 4", len(entries), err)
+	}
 
-	extra, err := newTaskFolder()
-	if err != nil {
+	if err := os.WriteFile(dirs[1]+".pid", []byte("2147483647\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordStart("claude", extra); err != nil {
-		t.Fatal(err)
-	}
-	trackSession(extra, os.Getpid())
-	capLeakWait(t, "a new saturation transition", func() bool {
-		return strings.Count(notes.String(), "capacity full") == 2
+	capLeakWaitWithin(t, "recovery with backoff reset to pollPause", 250*time.Millisecond, func() bool {
+		return deliveryRequests.Load() == 2 && strings.Count(notes.String(), "capacity available") == 2
 	})
+	if got := strings.Count(notes.String(), "capacity full"); got != 2 {
+		t.Errorf("saturation logs after second recovery = %d, want 2", got)
+	}
 }
 
 func TestCapacityWaitHelper(t *testing.T) {
@@ -248,7 +311,12 @@ func capLeakDeliveryCount(calls string) int {
 
 func capLeakWait(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	capLeakWaitWithin(t, what, 5*time.Second, condition)
+}
+
+func capLeakWaitWithin(t *testing.T, what string, timeout time.Duration, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if condition() {
 			return

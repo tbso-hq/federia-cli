@@ -279,7 +279,7 @@ func output(limit context.Context, dir, client string, args ...string) ([]byte, 
 		}
 	}
 	if err := command.Run(); err != nil {
-		if launch {
+		if launch && !errors.Is(err, exec.ErrWaitDelay) {
 			_ = os.Remove(folder(client+"-wakes", filepath.Base(dir)))
 		}
 		details := stderr.data
@@ -382,7 +382,19 @@ func (a agent) wait(server string) {
 			ready = err == nil
 		}
 		if err == nil {
-			err = a.poll(server)
+			ok, availabilityErr := a.available()
+			err = availabilityErr
+			if err == nil && !ok {
+				err = errCapacityFull
+			}
+			if err == nil {
+				if saturated {
+					log.Printf("%s: capacity available; polling for tasks", a.Client)
+					saturated = false
+					pause = pollPause
+				}
+				err = a.poll(server)
+			}
 		}
 		if errors.Is(err, errCapacityFull) {
 			if !saturated {
@@ -391,11 +403,6 @@ func (a agent) wait(server string) {
 			saturated = true
 			pause = min(2*pause, longPause)
 			continue
-		}
-		if saturated {
-			log.Printf("%s: capacity available; polling for tasks", a.Client)
-			saturated = false
-			pause = pollPause
 		}
 		if errors.Is(err, errRefused) {
 			if pause != time.Hour {
