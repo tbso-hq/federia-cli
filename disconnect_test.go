@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -233,6 +237,73 @@ func TestDisconnectLeavesLinkedFolderAlone(t *testing.T) {
 	}
 }
 
+func checkDisconnectMarkerCleared(t *testing.T) {
+	t.Helper()
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("disconnect marker remains after linked-location cleanup")
+	}
+	settings, _, _ := loadStrict()
+	if disconnectInProgress(settings) {
+		t.Error("linked location still reports a disconnect in progress")
+	}
+	if _, err := pairingConfig("https://federia.example"); errors.Is(err, errChanged) {
+		t.Error("pairing remains blocked after linked-location cleanup")
+	}
+}
+
+func TestDisconnectClearsMarkerForLinkedHome(t *testing.T) {
+	cleanupPrograms(t)
+	other := t.TempDir()
+	keep := filepath.Join(other, "task-123", "keep")
+	if err := writeFile(keep, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(folder()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, folder()); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	if err := disconnect(); err == nil || !strings.Contains(err.Error(), "Agents") {
+		t.Errorf("linked home cleanup: %v", err)
+	}
+	if _, err := os.Lstat(folder()); err != nil {
+		t.Error("removed linked home")
+	}
+	if data, err := os.ReadFile(keep); err != nil || string(data) != "saved" {
+		t.Error("changed files through linked home")
+	}
+	checkDisconnectMarkerCleared(t)
+}
+
+func TestDisconnectClearsMarkerForLinkedConfig(t *testing.T) {
+	cleanupPrograms(t)
+	target := filepath.Join(t.TempDir(), "config.json")
+	contents := `{"server":"https://federia.example","agents":[]}`
+	if err := os.WriteFile(target, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, folder("config.json")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	if err := disconnect(); err == nil || !strings.Contains(err.Error(), "Agents") || errors.Is(err, errChanged) {
+		t.Errorf("linked config cleanup: %v", err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != contents {
+		t.Error("changed the linked config target")
+	}
+	if _, err := os.Lstat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("linked config remains after local cleanup")
+	}
+	checkDisconnectMarkerCleared(t)
+}
+
 func TestDisconnectRevokesPendingSetup(t *testing.T) {
 	log := cleanupPrograms(t)
 	server := newServer(t)
@@ -437,6 +508,444 @@ fi
 				t.Fatal("late MCP command restored the entry")
 			}
 		})
+	}
+}
+
+func TestDisconnectRevokesHistoricalConnections(t *testing.T) {
+	log := cleanupPrograms(t)
+	revoked := make(chan string, 20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		revoked <- r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	savePairStoredConfig(t, pairStoredConfig{
+		Server:       server.URL,
+		Agents:       []agent{{"claude", "active"}},
+		PendingSetup: []agent{{"claude", "pending"}},
+		PendingRevoke: []agent{
+			{"claude", "old-one"},
+			{"claude", "active"},
+			{"codex", "old-two"},
+			{"codex", "old-three"},
+			{"codex", "old-two"},
+		},
+		PendingMCP: []string{"claude", "codex"},
+	})
+	if err := disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for len(revoked) > 0 {
+		counts[<-revoked]++
+	}
+	for _, token := range []string{"active", "pending", "old-one", "old-two", "old-three"} {
+		if counts["Bearer "+token] != 1 {
+			t.Errorf("revocation count for %s: %d", token, counts["Bearer "+token])
+		}
+	}
+	calls, _ := os.ReadFile(log)
+	if got := strings.Count(string(calls), "mcp logout federia"); got != 2 {
+		t.Errorf("client logouts: %d, want one per client\n%s", got, calls)
+	}
+}
+
+func TestDisconnectBlocksPairingDuringRevocation(t *testing.T) {
+	cleanupPrograms(t)
+	revoking, finish := make(chan struct{}), make(chan struct{})
+	revoked := make(chan string, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := r.Header.Get("Authorization")
+		revoked <- token
+		if token == "Bearer old" {
+			close(revoking)
+			<-finish
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	ready := agent{"claude", "pending"}
+	savePairStoredConfig(t, pairStoredConfig{Server: server.URL, Agents: []agent{{"claude", "old"}}, PendingSetup: []agent{ready}, PendingMCP: []string{"claude"}})
+	approval := folder(".approval-test")
+	if err := os.WriteFile(approval, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- disconnect() }()
+	select {
+	case <-revoking:
+	case <-time.After(5 * time.Second):
+		close(finish)
+		t.Fatal("disconnect did not begin revocation")
+	}
+	start := time.Now()
+	newAgent := pairedAgent{Provider: "claude", Token: "new", Address: server.URL + "/mcp/machine/new"}
+	pairErr := savePending(server.URL, []string{"claude"}, []pairedAgent{newAgent}, approval)
+	elapsed := time.Since(start)
+	close(finish)
+	if err := <-stopped; err != nil {
+		t.Errorf("disconnect: %v", err)
+	}
+	if !errors.Is(pairErr, errChanged) || elapsed > 2*time.Second {
+		t.Errorf("pairing during revocation returned %v after %v", pairErr, elapsed)
+	}
+	counts := map[string]int{}
+	for len(revoked) > 0 {
+		counts[<-revoked]++
+	}
+	if counts["Bearer new"] != 1 {
+		t.Errorf("new credential was not revoked after refused pairing: %v", counts)
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("disconnect left connection settings")
+	}
+}
+
+func TestDisconnectBlocksPairingDuringMCPLogout(t *testing.T) {
+	log := cleanupPrograms(t)
+	bin := filepath.Dir(log)
+	t.Setenv("LOGOUT_BUSY", log+".busy")
+	t.Setenv("LOGOUT_FINISH", log+".finish")
+	script := `#!/bin/sh
+echo "$*" >> "$ORDER"
+if [ "$1 $2" = "mcp logout" ]; then
+  : > "$LOGOUT_BUSY"
+  while [ ! -e "$LOGOUT_FINISH" ]; do /bin/sleep 0.02; done
+fi
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	revoked := make(chan string, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		revoked <- r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	savePairStoredConfig(t, pairStoredConfig{Server: server.URL, Agents: []agent{{"claude", "old"}}, PendingMCP: []string{"claude"}})
+	stopped := make(chan error, 1)
+	go func() { stopped <- disconnect() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(os.Getenv("LOGOUT_BUSY")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(os.Getenv("LOGOUT_BUSY")); err != nil {
+		t.Fatal("disconnect did not begin client logout")
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("client logout began before local settings were removed")
+	}
+	if err := os.Mkdir(folder(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	approval := folder(".approval-test")
+	if err := os.WriteFile(approval, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	newAgent := pairedAgent{Provider: "claude", Token: "new", Address: server.URL + "/mcp/machine/new"}
+	pairErr := savePending(server.URL, []string{"claude"}, []pairedAgent{newAgent}, approval)
+	elapsed := time.Since(start)
+	if err := os.Remove(approval); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("LOGOUT_FINISH"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Errorf("disconnect: %v", err)
+	}
+	if !errors.Is(pairErr, errChanged) || elapsed > 2*time.Second {
+		t.Errorf("pairing during client logout returned %v after %v", pairErr, elapsed)
+	}
+	counts := map[string]int{}
+	for len(revoked) > 0 {
+		counts[<-revoked]++
+	}
+	if counts["Bearer new"] != 1 {
+		t.Errorf("new credential was not revoked after refused pairing: %v", counts)
+	}
+	calls, _ := os.ReadFile(log)
+	if got := strings.Count(string(calls), "mcp logout federia"); got != 1 {
+		t.Errorf("client logouts: %d, want 1", got)
+	}
+}
+
+func TestDisconnectPreservesConfigUntilCleanup(t *testing.T) {
+	log := cleanupPrograms(t)
+	var before []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		current, err := os.ReadFile(folder("config.json"))
+		if err != nil {
+			t.Error(err)
+		}
+		if !bytes.Equal(current, before) {
+			t.Errorf("disconnect rewrote config before revocation:\n%s\nwant:\n%s", current, before)
+		}
+		if bytes.Contains(current, []byte(`"disconnecting"`)) {
+			t.Error("disconnect marker was written to config.json")
+		}
+		if _, err := os.Stat(disconnectMarker()); err != nil {
+			t.Errorf("external disconnect marker during revocation: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	settings := config{Server: server.URL, Agents: []agent{{"claude", "old"}}, PendingMCP: []string{"claude"}}
+	if err := saveConfigAtomic(settings); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(folder("config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(log)
+	if !strings.Contains(string(calls), "mcp logout federia") {
+		t.Error("client logout did not complete")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("disconnect marker remains after cleanup and client logout")
+	}
+}
+
+func TestDisconnectRecoversSnapshotBeforeDeletion(t *testing.T) {
+	cleanupPrograms(t)
+	server := newServer(t)
+	settings := config{
+		Server:        server.URL,
+		Agents:        []agent{{"claude", "old"}},
+		PendingRevoke: []agent{{"claude", "historic"}},
+		PendingMCP:    []string{"claude"},
+	}
+	if err := saveConfigAtomic(settings); err != nil {
+		t.Fatal(err)
+	}
+	marker := settings
+	marker.Disconnecting = true
+	if _, err := saveDisconnectMarker(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := disconnect(); err != nil {
+		t.Fatalf("snapshot recovery before config deletion: %v", err)
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("recovered disconnect left connection settings")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("recovered disconnect left its cleanup marker")
+	}
+}
+
+func TestDisconnectRecoversMarkedConfig(t *testing.T) {
+	cleanupPrograms(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	savePairStoredConfig(t, pairStoredConfig{
+		Server:        server.URL,
+		Agents:        []agent{{"claude", "old"}},
+		PendingRevoke: []agent{{"claude", "historic"}},
+		PendingMCP:    []string{"claude"},
+		Disconnecting: true,
+	})
+	if err := disconnect(); err != nil {
+		t.Fatalf("marked disconnect did not recover: %v", err)
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("recovered disconnect left connection settings")
+	}
+}
+
+func TestDisconnectPreservesReplacedConfig(t *testing.T) {
+	log := cleanupPrograms(t)
+	revoking, finish := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(revoking)
+		<-finish
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	savePairStoredConfig(t, pairStoredConfig{Server: server.URL, Agents: []agent{{"claude", "old"}}, PendingMCP: []string{"claude"}})
+	stopped := make(chan error, 1)
+	go func() { stopped <- disconnect() }()
+	select {
+	case <-revoking:
+	case <-time.After(5 * time.Second):
+		close(finish)
+		t.Fatal("disconnect did not begin revocation")
+	}
+	replacement := config{Server: server.URL, Agents: []agent{{"claude", "new"}}, PendingMCP: []string{"claude"}}
+	if err := saveConfigAtomic(replacement); err != nil {
+		t.Fatal(err)
+	}
+	close(finish)
+	if err := <-stopped; !errors.Is(err, errChanged) {
+		t.Errorf("disconnect after config replacement: %v", err)
+	}
+	settings, _, err := loadStrict()
+	if err != nil || !slices.Equal(settings.Agents, replacement.Agents) || settings.Disconnecting {
+		t.Errorf("replacement config was changed: %+v, %v", settings, err)
+	}
+	calls, _ := os.ReadFile(log)
+	if strings.Contains(string(calls), "mcp logout") {
+		t.Error("disconnect logged out a replacement client entry")
+	}
+}
+
+func TestDisconnectRecoversCleanupMarker(t *testing.T) {
+	cleanupPrograms(t)
+	server := newServer(t)
+	settings := config{
+		Server:        server.URL,
+		Agents:        []agent{{"claude", "old"}},
+		PendingRevoke: []agent{{"claude", "historic"}},
+		PendingMCP:    []string{"claude"},
+		Disconnecting: true,
+	}
+	if err := saveConfigAtomic(settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveDisconnectMarker(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(folder("config.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := disconnect(); err != nil {
+		t.Fatalf("cleanup marker did not recover: %v", err)
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("completed disconnect left its cleanup marker")
+	}
+	if !strings.Contains(server.all(), "DELETE connection Bearer old") || !strings.Contains(server.all(), "DELETE connection Bearer historic") {
+		t.Error("recovery did not revoke all saved credentials")
+	}
+}
+
+func TestDisconnectSkipsPendingRevokeRewrite(t *testing.T) {
+	log := cleanupPrograms(t)
+	historic := agent{"claude", "historic"}
+	var calls atomic.Int32
+	firstStarted, secondStarted := make(chan struct{}), make(chan struct{})
+	releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer historic" {
+			t.Error("unexpected credential")
+		}
+		switch calls.Add(1) {
+		case 1:
+			close(firstStarted)
+			<-releaseFirst
+		case 2:
+			close(secondStarted)
+			<-releaseSecond
+		default:
+			t.Error("unexpected extra revocation")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	settings := config{Server: server.URL, PendingRevoke: []agent{historic}, PendingMCP: []string{"claude"}}
+	if err := saveConfigAtomic(settings); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(folder("config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	helperDone := make(chan struct{})
+	go func() {
+		revokePending(server.URL)
+		close(helperDone)
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pending revocation did not start")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- disconnect() }()
+	select {
+	case <-secondStarted:
+	case <-time.After(5 * time.Second):
+		close(releaseFirst)
+		t.Fatal("disconnect did not start its revocation")
+	}
+	close(releaseFirst)
+	<-helperDone
+	current, currentBytes, readErr := loadStrict()
+	preserved := readErr == nil && slices.Contains(current.PendingRevoke, historic) && bytes.Equal(currentBytes, before)
+	_, markerErr := os.Stat(disconnectMarker())
+	close(releaseSecond)
+	disconnectErr := <-stopped
+	if !preserved {
+		t.Error("pending revocation rewrote config during disconnect")
+	}
+	if markerErr != nil {
+		t.Errorf("disconnect marker during revocation: %v", markerErr)
+	}
+	if disconnectErr != nil {
+		t.Errorf("disconnect after pending revocation: %v", disconnectErr)
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("disconnect left connection settings")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("disconnect left its marker")
+	}
+	callsLog, _ := os.ReadFile(log)
+	if got := strings.Count(string(callsLog), "mcp logout federia"); got != 1 {
+		t.Errorf("client logouts: %d, want 1", got)
+	}
+}
+
+func TestDisconnectRecoversMalformedSnapshot(t *testing.T) {
+	cleanupPrograms(t)
+	if err := os.WriteFile(folder("config.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	savePairStoredMarker(t, pairStoredConfig{Disconnecting: true, Unreadable: true})
+	err := disconnect()
+	if err == nil || !strings.Contains(err.Error(), "Agents") || errors.Is(err, errChanged) {
+		t.Errorf("malformed snapshot recovery: %v", err)
+	}
+	if _, err := os.Stat(folder()); !os.IsNotExist(err) {
+		t.Error("malformed settings remain after recovery")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("malformed snapshot still blocks reconnection")
+	}
+}
+
+func TestDisconnectPreservesConfigAfterMalformedSnapshot(t *testing.T) {
+	log := cleanupPrograms(t)
+	server := newServer(t)
+	replacement := config{Server: server.URL, Agents: []agent{{"claude", "new"}}, PendingMCP: []string{"claude"}}
+	if err := saveConfigAtomic(replacement); err != nil {
+		t.Fatal(err)
+	}
+	savePairStoredMarker(t, pairStoredConfig{Disconnecting: true, Unreadable: true})
+	if err := disconnect(); !errors.Is(err, errChanged) {
+		t.Errorf("disconnect with a newer valid config: %v", err)
+	}
+	settings, _, err := loadStrict()
+	if err != nil || !slices.Equal(settings.Agents, replacement.Agents) || settings.Server != replacement.Server {
+		t.Errorf("newer valid config was changed: %+v, %v", settings, err)
+	}
+	calls, _ := os.ReadFile(log)
+	if strings.Contains(string(calls), "mcp logout") {
+		t.Error("disconnect logged out the newer client entry")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("stale malformed snapshot still blocks the newer config")
 	}
 }
 
