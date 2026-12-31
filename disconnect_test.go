@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -603,6 +604,74 @@ exit 0
 	calls, _ := os.ReadFile(log)
 	if got := strings.Count(string(calls), "mcp logout federia"); got != 1 {
 		t.Errorf("client logouts: %d, want 1", got)
+	}
+}
+
+func TestDisconnectPreservesConfigUntilCleanup(t *testing.T) {
+	log := cleanupPrograms(t)
+	var before []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		current, err := os.ReadFile(folder("config.json"))
+		if err != nil {
+			t.Error(err)
+		}
+		if !bytes.Equal(current, before) {
+			t.Errorf("disconnect rewrote config before revocation:\n%s\nwant:\n%s", current, before)
+		}
+		if bytes.Contains(current, []byte(`"disconnecting"`)) {
+			t.Error("disconnect marker was written to config.json")
+		}
+		if _, err := os.Stat(disconnectMarker()); err != nil {
+			t.Errorf("external disconnect marker during revocation: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	settings := config{Server: server.URL, Agents: []agent{{"claude", "old"}}, PendingMCP: []string{"claude"}}
+	if err := saveConfigAtomic(settings); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(folder("config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(log)
+	if !strings.Contains(string(calls), "mcp logout federia") {
+		t.Error("client logout did not complete")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("disconnect marker remains after cleanup and client logout")
+	}
+}
+
+func TestDisconnectRecoversSnapshotBeforeDeletion(t *testing.T) {
+	cleanupPrograms(t)
+	server := newServer(t)
+	settings := config{
+		Server:        server.URL,
+		Agents:        []agent{{"claude", "old"}},
+		PendingRevoke: []agent{{"claude", "historic"}},
+		PendingMCP:    []string{"claude"},
+	}
+	if err := saveConfigAtomic(settings); err != nil {
+		t.Fatal(err)
+	}
+	marker := settings
+	marker.Disconnecting = true
+	if _, err := saveDisconnectMarker(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := disconnect(); err != nil {
+		t.Fatalf("snapshot recovery before config deletion: %v", err)
+	}
+	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
+		t.Error("recovered disconnect left connection settings")
+	}
+	if _, err := os.Stat(disconnectMarker()); !os.IsNotExist(err) {
+		t.Error("recovered disconnect left its cleanup marker")
 	}
 }
 

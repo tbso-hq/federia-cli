@@ -47,7 +47,7 @@ Save any task files you want to keep before disconnecting. The CLI asks the serv
 
 Disconnect also cancels a connection still awaiting approval on this computer. If credentials arrive after cancellation, the CLI requests their revocation. Clients whose initial sign-in stopped before MCP setup keep their existing entries.
 
-A `disconnecting` marker prevents pairing setup and activation while cleanup is in progress. The temporary private `~/.federia.disconnect` record keeps the marked snapshot after local settings are removed and until client logout finishes. If disconnect is interrupted, run `federia disconnect` again: it retries the saved revocations, accepts 401 as already revoked, and finishes the remaining local and MCP cleanup.
+The private `~/.federia.disconnect` marker prevents pairing setup and activation while cleanup is in progress without rewriting `config.json` before revocation. It keeps the marked snapshot after local settings are removed and until client logout finishes. If disconnect is interrupted, run `federia disconnect` again: it retries the saved revocations, accepts 401 as already revoked, and finishes the remaining local and MCP cleanup.
 
 If a step fails or the local connection record is missing or damaged, the command exits with an error. Check Agents in Federia to revoke any remaining access and check the MCP settings in each client. Without a local record, the CLI leaves client entries alone. If `~/.federia` is a symbolic link, the CLI leaves it and its target untouched.
 

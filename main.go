@@ -534,6 +534,13 @@ func revokePending(server string) {
 
 func disconnectMarker() string { return folder() + ".disconnect" }
 
+func sameConnectionState(a, b config) bool {
+	a.Disconnecting, b.Disconnecting = false, false
+	aJSON, aErr := json.Marshal(a)
+	bJSON, bErr := json.Marshal(b)
+	return aErr == nil && bErr == nil && bytes.Equal(aJSON, bJSON)
+}
+
 func disconnectInProgress(settings config) bool {
 	if settings.Disconnecting {
 		return true
@@ -736,25 +743,16 @@ func disconnect() error {
 	if err != nil {
 		return err
 	}
-	settings, saved, readErr := loadStrict()
+	settings, _, readErr := loadStrict()
 	recovered := false
-	if marker, data, markerErr := loadDisconnectMarker(); markerErr == nil {
-		settings, saved, readErr = marker, data, nil
+	if marker, _, markerErr := loadDisconnectMarker(); markerErr == nil {
+		settings, readErr = marker, nil
 		recovered = true
 	}
-	marked := recovered
-	if !recovered {
-		settings.Disconnecting = true
-		data, markErr := json.MarshalIndent(settings, "", "  ")
-		if markErr == nil {
-			markErr = saveConfigAtomic(settings)
-		}
-		if markErr == nil {
-			saved, marked = data, true
-		} else if readErr == nil {
-			_ = lock.Close()
-			return fmt.Errorf("could not mark the connection for disconnect: %w", markErr)
-		}
+	settings.Disconnecting = true
+	if _, markErr := saveDisconnectMarker(settings); markErr != nil {
+		_ = lock.Close()
+		return fmt.Errorf("could not mark the connection for disconnect: %w", markErr)
 	}
 	_ = lock.Close()
 
@@ -793,12 +791,12 @@ func disconnect() error {
 	if lockErr != nil {
 		problems = append(problems, lockErr)
 	} else {
-		current, currentBytes, currentErr := loadStrict()
-		same := marked && currentErr == nil && current.Disconnecting && bytes.Equal(currentBytes, saved)
+		current, _, currentErr := loadStrict()
+		same := readErr == nil && currentErr == nil && sameConnectionState(settings, current)
 		if recovered && os.IsNotExist(currentErr) {
 			same = true
 		}
-		if !marked && readErr != nil {
+		if readErr != nil && currentErr != nil && os.IsNotExist(readErr) == os.IsNotExist(currentErr) {
 			same = true
 		}
 		if !same {
@@ -807,22 +805,11 @@ func disconnect() error {
 				_ = os.Remove(disconnectMarker())
 			}
 		} else {
-			markerReady := recovered
-			if !recovered {
-				_, markerErr := saveDisconnectMarker(settings)
-				if markerErr != nil {
-					problems = append(problems, fmt.Errorf("could not preserve disconnect cleanup state: %w", markerErr))
-				} else {
-					markerReady = true
-				}
-			}
-			if markerReady {
-				cleanupMCP = true
-				if err := forget(); err != nil {
-					problems = append(problems, fmt.Errorf("could not remove local files: %w", err))
-				} else {
-					fmt.Println("Local connection settings cleared. Active task folders may remain until a later run after the sessions close.")
-				}
+			cleanupMCP = true
+			if err := forget(); err != nil {
+				problems = append(problems, fmt.Errorf("could not remove local files: %w", err))
+			} else {
+				fmt.Println("Local connection settings cleared. Active task folders may remain until a later run after the sessions close.")
 			}
 		}
 		_ = lock.Close()
