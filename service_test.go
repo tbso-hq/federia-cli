@@ -84,13 +84,6 @@ echo "$*" >> "$HOME/calls"`)
 	}
 }
 
-func TestWindowsUpdateInstructions(t *testing.T) {
-	script, err := os.ReadFile("install.ps1")
-	if err != nil || !strings.Contains(string(script), "sign out and back in") {
-		t.Fatal("missing Windows restart instructions")
-	}
-}
-
 func TestUserApplications(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

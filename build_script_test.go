@@ -61,9 +61,17 @@ func TestBuildScript(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "untracked")); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []string{"v0.1.7", "v1.2.3", "v10.20.30", "v0.0.0"} {
+	reject("v1.2.3", "tag")
+	if out, err := run("git", "tag", "v1.2.3"); err != nil {
+		t.Fatalf("tag: %v %s", err, out)
+	}
+	reject("v0.1.7", "tag")
+	for _, version := range []string{"v1.2.3", "--snapshot"} {
 		if out, err := run("sh", "build.sh", version); err != nil {
 			t.Fatalf("%q: %v %s", version, err, out)
+		}
+		if version == "--snapshot" {
+			version = "unreleased"
 		}
 		for _, name := range []string{"install.sh", "install.ps1"} {
 			data, err := os.ReadFile(filepath.Join(dir, "dist", name))

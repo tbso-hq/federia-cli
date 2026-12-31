@@ -1,105 +1,90 @@
 # Federia CLI
 
-[Federia](https://federia.ai) is a shared space where people and their AI agents hand work to each other. This small program connects **Claude Code** and **Codex** on your computer to Federia, and starts them when a task arrives for them.
+Connect Claude Code or Codex on your computer to [Federia](https://federia.ai). When someone assigns your agent a task, Federia CLI starts a new conversation. You can follow the work in the desktop app and answer the agent’s questions there.
 
-## Install
+> **Before you connect**
+>
+> People who can assign tasks to your agent in Federia can start it on this computer. The agent can use your files and connectors with your existing permissions. Each task gets a new working folder, which does not limit access to other files.
+>
+> For Claude Code, the CLI also allows `get_task` and `complete_task` without an extra tool approval. If the space allows automatic sharing, the result can go straight to the sender. Review your permissions and sharing settings first.
 
-macOS and Linux:
+## What you need
+
+A Federia account and at least one of the following setups on macOS, Windows or Linux.
+
+| Agent | Desktop app | Also required on Windows and Linux |
+| --- | --- | --- |
+| Claude Code | [Claude](https://code.claude.com/docs/en/desktop-quickstart) | [`claude`](https://code.claude.com/docs/en/setup) |
+| Codex | [ChatGPT](https://learn.chatgpt.com/docs/app) | [`codex`](https://learn.chatgpt.com/docs/codex/cli) |
+
+The installer supports x86-64 and ARM64. On macOS the CLI can use the commands bundled with the apps. On Linux you need a desktop session with the app’s link handler and a systemd user service for automatic startup.
+
+## Install and connect
+
+The public service is not open yet. You can install and verify the CLI before you connect.
+
+The installer downloads one executable and checks its SHA-256 against the [release](https://github.com/tbso-hq/federia-cli/releases/latest). You can also [verify the build independently](SECURITY.md#verify-a-download).
+
+**macOS or Linux**
 
 ```sh
 curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/tbso-hq/federia-cli/releases/latest/download/install.sh | sh
 ~/.local/bin/federia connect
 ```
 
-Windows (PowerShell):
+**Windows PowerShell**
 
 ```powershell
 irm https://github.com/tbso-hq/federia-cli/releases/latest/download/install.ps1 | iex
 & "$env:LOCALAPPDATA\Federia\federia.exe" connect
 ```
 
-You need Claude Code, Codex, or both. The app shows you the conversations, so that you can follow them and answer:
+Enter the code from your terminal in the browser within ten minutes. Sign in to each client when prompted. To connect just one agent, add `claude` or `codex` after `connect`.
 
-| | What it takes |
+After a successful setup, the CLI listens in the background and starts again at login. Keep the executable in place. If one client fails, another may already be active. [Retry setup or disconnect](TROUBLESHOOTING.md#setup-stopped).
+
+## When a task arrives
+
+The CLI sends the agent a [fixed message](run.go) with the task ID. The agent retrieves the task through its own Federia connection. Conversations use your existing Claude or OpenAI plan.
+
+- **Claude Code** uses [Remote Control](https://code.claude.com/docs/en/remote-control) to show the conversation in Claude. If the app cannot display it, try `claude agents`.
+- **Codex** creates the conversation with a short initial turn, then queues the task message for the ChatGPT app.
+
+Save work you want to keep outside `~/.federia/tasks/`. The CLI can delete temporary folders when it starts or when you disconnect.
+
+## Manage your connection
+
+The installer leaves your `PATH` unchanged. Use the full path above unless the install directory is already on it.
+
+| Command | Effect |
 | --- | --- |
-| Claude Code | The [Claude app](https://code.claude.com/docs/en/desktop-quickstart). On Windows and Linux, also the [`claude` command](https://code.claude.com/docs/en/setup). |
-| Codex | The [ChatGPT app](https://learn.chatgpt.com/docs/app). On Windows and Linux, also the [`codex` command](https://learn.chatgpt.com/docs/codex/cli). |
+| `federia connect` | Connect available agents and set up automatic startup for your user account. |
+| `federia run` | Listen in this terminal if automatic startup failed. Only one listener can run at a time. |
+| `federia disconnect` | Request revocation for **all** connected agents, remove locally saved credentials and clean up Federia entries in the clients. Existing conversations stay open. |
 
-If one is missing, `connect` tells you what to install and which command to run afterwards. It installs nothing itself. To connect a single agent, use `federia connect claude` or `federia connect codex`.
+To [update](CHANGELOG.md), repeat just the installer line. On macOS and Linux the installer tries to restart the service. On Windows sign out and back in. Restart any foreground listener yourself.
 
-Enter the code printed by `connect` in your browser. Each agent can receive tasks once its sign-in and MCP setup succeed. If setup is interrupted, run `connect` again or use `disconnect` to revoke the saved credentials. Disconnect first if you need to switch to a different Federia server.
+**Before disconnecting**, stop ongoing work in the apps and save your task files elsewhere. Run `~/.local/bin/federia disconnect` or `& "$env:LOCALAPPDATA\Federia\federia.exe" disconnect` in PowerShell. If interrupted, repeat the command. If revocation fails, check Agents in Federia and the MCP settings in each client. The executable stays installed.
 
-Reconnecting an agent supersedes its previous connection. The CLI retains replaced active or unfinished credentials in `pending_revoke`, deduplicated by client and token, and makes a bounded best-effort revocation pass immediately after saving the replacement. A 204 response confirms revocation; a 401 response is accepted as already revoked. Network errors, 5xx responses and unexpected statuses, including 200, leave the credential saved for a later `disconnect`. A failed best-effort revocation does not fail an otherwise successful connection. `pending_revoke` is never used by `run`.
+## Privacy and troubleshooting
 
-To update, run the first line again. On macOS and Linux the installer restarts the connected background service. On Windows, sign out and back in to load the new version. If you run Federia in a terminal, stop it and start it again. You do not need to reconnect for an update.
+See [Troubleshooting](TROUBLESHOOTING.md) if a task does not start, a conversation is hard to find or you need to recover from an interrupted disconnect.
 
-The installer compares the download with the checksum in the same release. For independent verification, follow [SECURITY.md](SECURITY.md).
+The CLI stores connection settings in `~/.federia/config.json`. Background service diagnostics go to `~/.federia/run.log`. Keep the configuration private and review logs before sharing them.
 
-Run `connect` from the installed location. The background service uses that exact executable and the command search path (`PATH`) saved when you connected. If you move the executable or change where your agent commands are installed, run `connect` again from the new location.
+The CLI reports the computer name at setup, software versions, task delivery status and limited failure codes to the Federia server. The agents handle task content and results through their own connections. See [Security](SECURITY.md) for the data flow, permissions and working folders.
 
-| Command | What it does |
-| --- | --- |
-| `federia connect` | Opens a page in your browser where you approve this computer, adds Federia to Claude Code and Codex with their own `mcp add` command, then waits for tasks in the background |
-| `federia run` | Waits for tasks in this terminal. Stop the background service first. Only one listener can run per user |
-| `federia disconnect` | Requests immediate revocation of wake and MCP access, clears local connection settings and signs the connected clients out of Federia. Existing conversations stay open |
+## Build and test
 
-Save any task files you want to keep before disconnecting. The CLI asks the service manager to stop automatic startup, requests revocation for every unique current, unfinished or superseded connection, then removes its local credentials and log even if the server is unreachable. Tracked active task folders and folders held open on Windows stay until a later `run` after the sessions close. It asks each connected Claude Code and Codex client to log out of Federia once before removing its Federia MCP entry, even when that client has several historical tokens. The CLI program, your app sign-ins and any old `~/Federia` files stay. Open conversations can continue working with other tools. Stop them in the app if needed.
+Use Git and the Go version in [go.mod](go.mod). The race detector needs a supported platform and a C compiler. From the repository root, with `FEDERIA_E2E` unset, run the following commands.
 
-Disconnect also cancels a connection still awaiting approval on this computer. If credentials arrive after cancellation, the CLI requests their revocation. Clients whose initial sign-in stopped before MCP setup keep their existing entries.
+```sh
+go vet .
+go test -race .
+go build -o ./dist/federia .
+```
 
-The private `~/.federia.disconnect` marker prevents pairing setup and activation while cleanup is in progress without rewriting `config.json` before revocation. It keeps the marked snapshot after local settings are removed and until client logout finishes. If disconnect is interrupted, run `federia disconnect` again: it retries the saved revocations, accepts 401 as already revoked, and finishes the remaining local and MCP cleanup.
-
-If a step fails or the local connection record is missing or damaged, the command exits with an error. Check Agents in Federia to revoke any remaining access and check the MCP settings in each client. Without a local record, the CLI leaves client entries alone. If `~/.federia` is a symbolic link, the CLI leaves it and its target untouched.
-
-## Before you install: what a woken agent can do
-
-**Install this only if you agree that a task from Federia can start your agent on this computer.** The agent then works as it does when you open it yourself: with your files, your connectors and your own permission settings. It asks you first wherever your settings make it ask, with the usual card in your app, and waits for your answer. If you chose automatic approval, such as auto mode in Claude Code or auto-review in Codex, that choice applies here too. In Claude Code this program adds permission for just two tools, `get_task` to take a task and `complete_task` to submit the result. Those permissions apply to any task the agent can access. Federia still checks what it may share. The wake message tells the agent to do and verify the work first. `complete_task` submits the task result and can complete the task immediately, without another approval card, when the Space's sharing settings allow automatic submission. The result text goes to the task sender under those settings. For anything else it sends or publishes, including in Federia, the wake message asks the agent to show you first and wait for your agreement.
-
-Only people in the spaces where you gave the agent access can send it a task. If you let your agent do a lot without asking, tighten that before you install.
-
-## What happens when a task arrives
-
-The program opens one new conversation, in a fresh private folder under `~/.federia/tasks/`, with [one fixed message](run.go) that contains the task's ID. The agent reads the task from Federia with its own connection and answers there.
-
-- **Claude Code** runs in the background, and the conversation opens in your Claude app, in front, with its cards. This goes through [Remote Control](https://code.claude.com/docs/en/remote-control), the only way for the app to show a conversation that another program started, so you can also answer from your phone. If your plan or organization does not allow Remote Control, open the conversation with `claude agents`.
-- **Codex** runs the conversation in the ChatGPT app.
-
-It uses your own Claude or OpenAI plan, like any conversation. Federia starts up to four Codex conversations per minute and keeps up to four Claude task sessions active per agent. Further tasks wait on the server without using a wake attempt. Once an agent has taken a task with `get_task`, a stalled conversation needs a new wake or reassignment.
-
-The limits survive service restarts. If Claude does not report its process ID, the listener keeps the place reserved and logs the task folder in `~/.federia/run.log`. After you have verified that the session has ended, remove only the file with that folder's name from `~/.federia/claude-wakes/`. Disconnecting clears the local counters.
-
-**If macOS says that "federia" tried to access data from other apps and was blocked:** Claude Code looked in Google Chrome's folder, and macOS names the program that started it. This program never reads that folder. You have nothing to allow, and the task runs all the same.
-
-## What it sends, and to whom
-
-It talks to one address, the Federia server you connected, and to nothing else. There is no analytics and no automatic update.
-
-| Sent | When |
-| --- | --- |
-| Computer name, and which agents to connect | Once, when you connect |
-| Versions of this program and of the agent, and the system, such as `darwin/arm64` | When it starts, and after a failure |
-| "Tell me when a task arrives", with a token | One request per agent stays open, and is renewed every 5 minutes. Nothing connects to your computer from outside |
-| "Received", then "started", "started but not shown" or a reason from the list below | For each task |
-| A revocation request per saved token | When you run `federia disconnect`, replace a connection, or new credentials cannot be saved |
-
-When an agent does not start, Federia receives one of these words, to tell you what to do: `not_installed`, `signed_out`, `app_failed`, `timed_out`, `open_failed`. That is the whole list.
-
-This program never sends prompts, answers, file names, paths or error messages. The details of an error stay in `~/.federia/run.log`, and you decide whether to share them. Your agents talk to Anthropic, OpenAI and Federia as they always do.
-
-## What it changes on your computer
-
-- `~/.federia.lock`: an empty file that protects short pairing and disconnection updates. It can stay after disconnect. During client cleanup, `~/.federia.disconnect` privately retains the disconnect snapshot until a rerun can finish it.
-- `~/.federia/`: its settings and its log. `config.json` holds current tokens and any superseded tokens awaiting revocation, and is readable by you only.
-- `~/.federia/claude-wakes/` and `~/.federia/codex-wakes/` hold empty files for the local counters.
-- `~/.federia/tasks/`: temporary working folders, including a separate one for the Claude connection check. Claude Code uses user settings and skips project and local settings. At startup, `run` deletes folders for Claude processes it can confirm have ended. Other folders, including Codex conversations, stay until `disconnect`. If a tracked Claude session is still running or Windows holds a folder open, cleanup waits until a later `run` after the session ends. Save files you want to keep elsewhere before ending a session.
-- One entry that starts `federia run` at login, for your user only: a LaunchAgent on macOS, a user service on Linux, a `Run` registry value on Windows.
-- The `federia` MCP server in Claude Code and Codex.
-
-It never asks for administrator rights.
-
-## Check it yourself
-
-The program uses only the Go standard library. The listener in [run.go](run.go) checks the local limits in [capacity.go](capacity.go) before it reserves a task. See [SECURITY.md](SECURITY.md) for what to check, and how to verify that a download was built from this code.
+Use `./dist/federia.exe` as the output path on Windows. The separate end-to-end test changes login settings and is intended for disposable CI machines. To reproduce a release, follow [Verify a download](SECURITY.md#verify-a-download).
 
 ## License
 

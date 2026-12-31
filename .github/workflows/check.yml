@@ -46,7 +46,7 @@ jobs:
       - name: Build and record the binary manifest
         id: build
         run: |
-          version=v0.0.0
+          version=--snapshot
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then version=$GITHUB_REF_NAME; fi
           ./build.sh "$version"
           cat dist/SHA256SUMS
