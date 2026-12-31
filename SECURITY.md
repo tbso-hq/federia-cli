@@ -10,6 +10,8 @@ A person who can assign a task to your agent can start a conversation on this co
 
 For Claude Code, the CLI enables `get_task` and `complete_task` without an additional tool approval. These permissions apply to any task the agent can access. If the space permits automatic sharing, `complete_task` can send the result to the task sender immediately. The message asks the agent to get your agreement before sending or publishing anything else. That instruction depends on the agent following it. Other tools follow your client settings. Claude Code uses user settings and skips project and local settings.
 
+When you connect Claude Code in a terminal or run `federia setup-claude`, Claude opens in `~/.federia/tasks` with user settings. Only approve if you trust the folder and its subfolders, including files left by earlier tasks. Claude manages [workspace trust](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust). Federia CLI never writes Claude’s trust preferences. Disconnecting does not revoke that trust.
+
 ## Data flow
 
 The installers download a binary and checksums from GitHub. The installed CLI sends its own API requests to the configured Federia server. It refuses HTTP redirects and uses HTTPS, with an HTTP exception for local tests on `127.0.0.1`. Connect only to a server you trust.

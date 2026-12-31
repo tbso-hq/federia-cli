@@ -28,6 +28,9 @@ func TestCommandArguments(t *testing.T) {
 		{"disconnect -h", true, "task files"},
 		{"connect --help", true, "claude"},
 		{"run -h", true, "terminal"},
+		{"setup-claude --help", true, "setup-claude"},
+		{"setup-claude extra", false, "setup-claude"},
+		{"setup-claude", false, "interactive terminal"},
 		{"disconnect --dry-run", false, "disconnect"},
 		{"disconnect codex", false, "disconnect"},
 		{"disconnect --help extra", false, "disconnect"},
@@ -116,5 +119,119 @@ exit 0
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestClaudeWorkspaceSetup(t *testing.T) {
+	log := cleanupPrograms(t)
+	previous := interactiveTerminal
+	t.Cleanup(func() { interactiveTerminal = previous })
+	interactiveTerminal = func() bool { return true }
+	helper := filepath.Join(filepath.Dir(log), "claude")
+	script := `#!/bin/sh
+echo "$PWD $*" >> "$ORDER"
+`
+	if err := os.WriteFile(helper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveConfigAtomic(config{Server: "https://example.org", Agents: []agent{{"claude", "keep"}}}); err != nil {
+		t.Fatal(err)
+	}
+	_, before := load()
+	if err := dispatch([]string{"setup-claude"}); err != nil {
+		t.Fatal(err)
+	}
+	_, after := load()
+	calls, _ := os.ReadFile(log)
+	root, err := filepath.EvalSymlinks(folder("tasks"))
+	if err != nil || string(calls) != root+" --setting-sources user\n" || string(before) != string(after) {
+		t.Fatalf("unexpected setup or changed connection: %q, %v", calls, err)
+	}
+	if err := os.Mkdir(folder(".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := dispatch([]string{"setup-claude"}); err == nil || !strings.Contains(err.Error(), "Git") {
+		t.Fatalf("expected a refusal to trust an enclosing repository, got %v", err)
+	}
+	if further, _ := os.ReadFile(log); string(calls) != string(further) {
+		t.Fatal("started Claude in an enclosing repository")
+	}
+}
+
+func TestClaudeTrustRecovery(t *testing.T) {
+	order := cleanupPrograms(t)
+	script := `#!/bin/sh
+if [ "$1" = --bg ]; then
+  echo "Workspace not trusted. Run claude in $PWD" >&2
+  if [ "$STALL" = yes ]; then exec /bin/sleep 10; fi
+  exit 1
+fi
+`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(order), "claude"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := start(t.Context(), "claude", "Federia", "hello")
+	if err == nil || !strings.Contains(err.Error(), "federia setup-claude") || strings.Contains(err.Error(), "task-") || reason("claude", err) != "open_failed" {
+		t.Fatalf("expected parent workspace recovery, got %v", err)
+	}
+	t.Setenv("STALL", "yes")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err = output(ctx, t.TempDir(), "claude", "--bg")
+	if err == nil || !strings.Contains(err.Error(), "setup-claude") || reason("claude", err) != "timed_out" {
+		t.Fatalf("expected recovery advice and timeout, got %v", err)
+	}
+}
+
+func TestConnectReviewsClaudeParentBeforeWelcome(t *testing.T) {
+	order := cleanupPrograms(t)
+	previous := interactiveTerminal
+	t.Cleanup(func() { interactiveTerminal = previous })
+	interactiveTerminal = func() bool { return true }
+	script := `#!/bin/sh
+case "$1" in
+  --setting-sources) echo "review $(pwd -P)" >> "$ORDER"; exit "$REVIEW" ;;
+  --bg) echo "welcome $(pwd -P)" >> "$ORDER"; exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(order), "claude"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	server := newServer(t)
+	t.Setenv("REVIEW", "0")
+	if err := connect("claude", server.URL); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.EvalSymlinks(folder("tasks"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(order)
+	if !strings.Contains(string(calls), "review "+root+"\nwelcome "+filepath.Join(root, "task-")) {
+		t.Fatalf("unexpected setup order or scope: %s", calls)
+	}
+	t.Setenv("REVIEW", "1")
+	if err := connect("claude", server.URL); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ = os.ReadFile(order)
+	if strings.Count(string(calls), "review ") != 2 || strings.Count(string(calls), "welcome ") != 1 {
+		t.Fatalf("started welcome after cancellation: %s", calls)
+	}
+}
+
+func TestClaudeSetupRejectsNullDevice(t *testing.T) {
+	tempHome(t)
+	bin := fakeAgents(t, "claude")
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	stdin, stdout := os.Stdin, os.Stdout
+	defer func() { os.Stdin, os.Stdout = stdin, stdout }()
+	os.Stdin, os.Stdout = null, null
+	if err := dispatch([]string{"setup-claude"}); err == nil || !strings.Contains(err.Error(), "interactive terminal") || started(bin) != "" {
+		t.Fatalf("expected an interactive terminal requirement, got %v, %q", err, started(bin))
 	}
 }

@@ -10,6 +10,14 @@ Use the full path to the executable if it is outside your command search path. O
 - **Claude’s welcome conversation failed.** The CLI still tries to start the listener. Check that Claude Code can start a conversation before assigning tasks.
 - **The executable or a client moved.** Run `connect` again from the installed location. The listener uses the executable location and command search path saved during setup. Disconnect before switching to a different Federia server.
 
+## Claude Code reports Workspace not trusted
+
+A background launch cannot ask for trust. Approving just one `task-…` folder leaves the next task blocked. Open Claude Code in the shared parent with `~/.local/bin/federia setup-claude` on macOS or Linux, or `& "$env:LOCALAPPDATA\Federia\federia.exe" setup-claude` in PowerShell.
+
+Check that Claude opened in `.federia/tasks` under your home directory. Approve only if you trust this folder and its task subfolders. If Claude already trusts the folder, it may open without a prompt. Type `/exit`, then request another wake in Federia. You can keep your existing connection.
+
+Keep the tasks folder outside Git repositories. Claude can apply trust to an entire checkout, and a nested repository requires separate approval. See [Claude Code workspace trust](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust).
+
 ## Tasks are waiting
 
 Check that the computer is awake, the agent is signed in and the app can open its links. Check Agents in Federia and the last lines of `~/.federia/run.log`. Review any log excerpt before sharing it.

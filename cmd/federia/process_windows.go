@@ -5,6 +5,11 @@ import (
 	"syscall"
 )
 
+func isTerminal(file *os.File) bool {
+	var mode uint32
+	return syscall.GetConsoleMode(syscall.Handle(file.Fd()), &mode) == nil
+}
+
 func processGone(pid int) bool {
 	const synchronize = 0x100000
 	const invalidParameter = syscall.Errno(87)

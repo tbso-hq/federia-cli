@@ -32,7 +32,10 @@ mv -f "$file" "$HOME/.local/bin/federia"
 echo "Installed $HOME/.local/bin/federia ($version)."
 if [ ! -f "$HOME/.federia/config.json" ]; then
   echo 'Next, run ~/.local/bin/federia connect'
-elif [ "$system" = linux ]; then
+  exit 0
+fi
+echo 'If you use Claude Code, review task folder trust once with ~/.local/bin/federia setup-claude'
+if [ "$system" = linux ]; then
   systemctl --user try-restart federia || echo 'To use the update, restart Federia or sign out and back in.' >&2
 else
   service="gui/$(id -u)/ai.federia.cli"

@@ -67,7 +67,7 @@ echo "$*" >> "$HOME/calls"`)
 				t.Fatal("replaced installed program on failure")
 			}
 			t.Setenv("HASH", "")
-			if out := run(); strings.Contains(out, "federia connect") {
+			if out := run(); strings.Contains(out, "federia connect") || !strings.Contains(out, "setup-claude") {
 				t.Fatal(out)
 			}
 			calls, _ := os.ReadFile(filepath.Join(home, "calls"))

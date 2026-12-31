@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,18 +35,7 @@ func connect(name, server string) error {
 		return err
 	}
 	if slices.Contains(clients, "claude") {
-		// Show where conversations appear, in a folder that no task will reuse.
-		dir, err := newTaskFolder()
-		if err != nil {
-			return err
-		}
-		since := time.Now()
-		if err := interactiveIn(dir, "claude", claudeArguments("Federia", "Tell your user in one sentence that Federia is connected, and stop.")...); err != nil {
-			fmt.Fprintf(os.Stderr, "Claude Code could not start the welcome conversation (%v). Check Claude Code before assigning tasks.\n", err)
-		} else if showClaude(dir, "Federia", since) != nil {
-			fmt.Println("Your Claude app cannot show this conversation: Remote Control may be off for your account or organization " +
-				"(https://code.claude.com/docs/en/remote-control). Until then, find woken conversations with: claude agents")
-		}
+		welcomeClaude()
 	}
 	// The welcome conversation can outlast disconnect.
 	lock, err := lockSettings()
@@ -68,6 +58,34 @@ func connect(name, server string) error {
 	}
 	fmt.Println("Connected. Federia will listen for tasks at login. To disconnect, run: federia disconnect")
 	return nil
+}
+
+func welcomeClaude() {
+	if interactiveTerminal() {
+		if err := setupClaude(); err != nil {
+			fmt.Fprintf(os.Stderr, "Claude workspace setup stopped (%v). Run federia setup-claude to retry.\n", err)
+			return
+		}
+	} else {
+		fmt.Println("For Claude Code, review workspace trust in a terminal with federia setup-claude.")
+	}
+	// Keep the welcome session in its own folder. Never prompt for trust in a single task folder.
+	dir, err := newTaskFolder()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not create the welcome folder (%v). Check your task folders.\n", err)
+		return
+	}
+	since := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), startLimit)
+	defer cancel()
+	welcome := exec.CommandContext(ctx, engine("claude"), claudeArguments("Federia", "Tell your user in one sentence that Federia is connected, and stop.")...)
+	welcome.Dir = dir
+	if err := welcome.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Claude Code could not start the welcome conversation (%v). Check sign-in and run federia setup-claude to review workspace trust before assigning tasks.\n", err)
+	} else if showClaude(dir, "Federia", since) != nil {
+		fmt.Println("Your Claude app cannot show this conversation: Remote Control may be off for your account or organization " +
+			"(https://code.claude.com/docs/en/remote-control). Until then, find woken conversations with: claude agents")
+	}
 }
 
 var errChanged = errors.New("connection changed during setup, run the command again to reconnect")

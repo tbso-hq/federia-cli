@@ -5,7 +5,15 @@ package main
 import (
 	"os"
 	"syscall"
+	"unsafe"
 )
+
+// A character device such as /dev/null has no terminal window.
+func isTerminal(file *os.File) bool {
+	var size [4]uint16 // struct winsize
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&size)))
+	return errno == 0
+}
 
 func processGone(pid int) bool {
 	return syscall.Kill(pid, 0) == syscall.ESRCH

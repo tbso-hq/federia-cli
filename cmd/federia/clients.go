@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,4 +124,41 @@ func interactiveIn(dir, client string, args ...string) error {
 	command.Dir = dir
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return command.Run()
+}
+
+var interactiveTerminal = func() bool {
+	return isTerminal(os.Stdin) && isTerminal(os.Stdout)
+}
+
+// Only Claude's own interactive prompt can grant workspace trust.
+func setupClaude() error {
+	if !interactiveTerminal() {
+		return fmt.Errorf("run federia setup-claude in an interactive terminal")
+	}
+	if engine("claude") == "" {
+		return fmt.Errorf("install Claude Code first: %s", apps["claude"].command)
+	}
+	if err := privateFolder(); err != nil {
+		return err
+	}
+	if err := ensureTaskRoot(); err != nil {
+		return err
+	}
+	root, err := filepath.EvalSymlinks(folder("tasks"))
+	if err != nil {
+		return err
+	}
+	// Inside a Git checkout Claude can grant trust to the entire repository.
+	for dir := root; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return fmt.Errorf("keep %s outside Git repositories before reviewing workspace trust", root)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	fmt.Printf("Claude Code will open in %s. Review the folder and approve only if you trust it and its task subfolders. Type /exit to return.\n", root)
+	return interactiveIn(root, "claude", "--setting-sources", "user")
 }
