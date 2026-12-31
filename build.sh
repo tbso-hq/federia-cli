@@ -5,7 +5,7 @@ version=${1-}
 export LC_ALL=C
 # grep matches individual lines. Reject line breaks before checking the whole argument.
 if [ "$#" -ne 1 ] || [ "$version" != "${version%%[!v0-9.]*}" ] ||
-   ! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+   ! printf '%s\n' "$version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
   echo "invalid version: expected vMAJOR.MINOR.PATCH" >&2
   exit 1
 fi
