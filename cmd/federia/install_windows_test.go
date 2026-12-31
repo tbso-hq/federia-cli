@@ -74,7 +74,7 @@ func TestWindowsUpdate(t *testing.T) {
 		fmt.Fprint(w, update)
 	}))
 	defer server.Close()
-	data, err := os.ReadFile("install.ps1")
+	data, err := os.ReadFile("../../install.ps1")
 	if err != nil {
 		t.Fatal(err)
 	}

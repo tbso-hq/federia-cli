@@ -4,7 +4,7 @@ Use the full path to the executable if it is outside your command search path. O
 
 ## Setup stopped
 
-- **Missing client.** Install the [desktop app and required command](README.md#what-you-need) and run `connect claude` or `connect codex`. The CLI can connect one client while the other is unavailable.
+- **Missing client.** Install the [desktop app and required command](../README.md#what-you-need) and run `connect claude` or `connect codex`. The CLI can connect one client while the other is unavailable.
 - **Approval expired.** Run the same connection command again and enter the new code in your browser within ten minutes.
 - **Sign-in or MCP setup failed.** A client that finished setup can already have access. On a first installation the background service may still need registration. Retry the original command and check for the startup confirmation. To cancel, save task files and run `disconnect`. This affects **all** connected agents.
 - **Claude’s welcome conversation failed.** The CLI still tries to start the listener. Check that Claude Code can start a conversation before assigning tasks.
@@ -36,4 +36,4 @@ Claude Code uses [Remote Control](https://code.claude.com/docs/en/remote-control
 
 Stop work in the apps and copy any files you need out of `~/.federia/tasks/` before disconnecting. Repeat `disconnect` after an interruption. If it reports an error, check Agents in Federia and the Federia MCP entry in each client. With no usable connection record, the CLI cannot identify which server credentials to revoke. It refuses to follow a symbolic link at `~/.federia`.
 
-A replacement connection can leave older credentials awaiting revocation. They cannot start tasks through the listener. The CLI retries their revocation on disconnect. See [Security](SECURITY.md#revocation-and-recovery) for what stays on the computer.
+A replacement connection can leave older credentials awaiting revocation. They cannot start tasks through the listener. The CLI retries their revocation on disconnect. See [Security](../SECURITY.md#revocation-and-recovery) for what stays on the computer.

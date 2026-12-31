@@ -14,6 +14,7 @@ func TestInstallerUpdatesConnectedService(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX installer")
 	}
+	const installer = "../../install.sh"
 	for _, system := range []string{"Linux", "Darwin"} {
 		t.Run(system, func(t *testing.T) {
 			home := t.TempDir()
@@ -39,7 +40,7 @@ echo "$*" >> "$HOME/calls"`)
 			}
 			run := func() string {
 				t.Helper()
-				out, err := exec.Command("sh", "install.sh").CombinedOutput()
+				out, err := exec.Command("sh", installer).CombinedOutput()
 				if err != nil {
 					t.Fatalf("%v: %s", err, out)
 				}
@@ -59,7 +60,7 @@ echo "$*" >> "$HOME/calls"`)
 				t.Fatal(err)
 			}
 			t.Setenv("HASH", strings.Repeat("0", 64))
-			if err := exec.Command("sh", "install.sh").Run(); err == nil {
+			if err := exec.Command("sh", installer).Run(); err == nil {
 				t.Fatal("accepted bad checksum")
 			}
 			if old, _ := os.ReadFile(bin); string(old) != "old" {

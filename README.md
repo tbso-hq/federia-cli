@@ -41,7 +41,7 @@ irm https://github.com/tbso-hq/federia-cli/releases/latest/download/install.ps1 
 
 Enter the code from your terminal in the browser within ten minutes. Sign in to each client when prompted. To connect just one agent, add `claude` or `codex` after `connect`.
 
-After a successful setup, the CLI listens in the background and starts again at login. Keep the executable in place. If one client fails, another may already be active. [Retry setup or disconnect](TROUBLESHOOTING.md#setup-stopped).
+After a successful setup, the CLI listens in the background and starts again at login. Keep the executable in place. If one client fails, another may already be active. [Retry setup or disconnect](docs/troubleshooting.md#setup-stopped).
 
 **Claude Code workspace trust**
 
@@ -51,7 +51,7 @@ Already connected? If you have not reviewed that folder, run `~/.local/bin/feder
 
 ## When a task arrives
 
-The CLI sends the agent a [fixed message](run.go) with the task ID. The agent retrieves the task through its own Federia connection. Conversations use your existing Claude or OpenAI plan.
+The CLI sends the agent a [fixed message](cmd/federia/run.go) with the task ID. The agent retrieves the task through its own Federia connection. Conversations use your existing Claude or OpenAI plan.
 
 - **Claude Code** uses [Remote Control](https://code.claude.com/docs/en/remote-control) to show the conversation in Claude. If the app cannot display it, try `claude agents`.
 - **Codex** creates the conversation with a short initial turn, then queues the task message for the ChatGPT app.
@@ -75,7 +75,7 @@ To [update](CHANGELOG.md), repeat just the installer line. On macOS and Linux th
 
 ## Privacy and troubleshooting
 
-See [Troubleshooting](TROUBLESHOOTING.md) if a task does not start, a conversation is hard to find or you need to recover from an interrupted disconnect.
+See [Troubleshooting](docs/troubleshooting.md) if a task does not start, a conversation is hard to find or you need to recover from an interrupted disconnect.
 
 The CLI stores connection settings in `~/.federia/config.json`. Background service diagnostics go to `~/.federia/run.log`. Keep the configuration private and review logs before sharing them.
 
@@ -83,12 +83,12 @@ The CLI reports the computer name at setup, software versions, task delivery sta
 
 ## Build and test
 
-Use Git and the Go version in [go.mod](go.mod). The race detector needs a supported platform and a C compiler. From the repository root, with `FEDERIA_E2E` unset, run the following commands.
+The CLI and its tests live in [`cmd/federia/`](cmd/federia/). Use Git and the Go version in [go.mod](go.mod). The race detector needs a supported platform and a C compiler. From the repository root, with `FEDERIA_E2E` unset, run the following commands.
 
 ```sh
-go vet .
-go test -race .
-go build -o ./dist/federia .
+go vet ./...
+go test -race ./...
+go build -o ./dist/federia ./cmd/federia
 ```
 
 Use `./dist/federia.exe` as the output path on Windows. The separate end-to-end test changes login settings and is intended for disposable CI machines. To reproduce a release, follow [Verify a download](SECURITY.md#verify-a-download).
