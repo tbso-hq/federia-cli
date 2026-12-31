@@ -40,11 +40,13 @@ const (
 
 // config is ~/.federia/config.json, readable by you only. It is the only state the CLI keeps.
 type config struct {
-	Server       string   `json:"server"`
-	Path         string   `json:"path"` // your PATH, so that the background service finds claude and codex
-	Agents       []agent  `json:"agents"`
-	PendingSetup []agent  `json:"pending_setup,omitempty"` // saved for disconnect, never used by run
-	PendingMCP   []string `json:"pending_mcp"`             // MCP entries installed before setup finished
+	Server        string   `json:"server"`
+	Path          string   `json:"path"` // your PATH, so that the background service finds claude and codex
+	Agents        []agent  `json:"agents"`
+	PendingSetup  []agent  `json:"pending_setup,omitempty"`  // current setup intent, never used by run
+	PendingRevoke []agent  `json:"pending_revoke,omitempty"` // superseded credentials awaiting revocation, never used by run
+	PendingMCP    []string `json:"pending_mcp"`              // MCP entries installed before setup finished
+	Disconnecting bool     `json:"disconnecting,omitempty"`
 }
 
 type agent struct {
@@ -221,7 +223,7 @@ func connect(name, server string) error {
 	}
 	defer lock.Close()
 	settings, _, err := loadStrict()
-	if err != nil {
+	if err != nil || disconnectInProgress(settings) {
 		return errChanged
 	}
 	for _, name := range clients {
@@ -307,7 +309,10 @@ func pairingConfig(server string) (config, error) {
 	if os.IsNotExist(err) || errors.Is(err, errLinkedConfig) {
 		return config{}, nil
 	}
-	if err == nil && settings.Server != server && len(settings.Agents)+len(settings.PendingSetup) > 0 {
+	if err == nil && settings.Disconnecting {
+		return config{}, errChanged
+	}
+	if err == nil && settings.Server != server && len(settings.Agents)+len(settings.PendingSetup)+len(settings.PendingRevoke) > 0 {
 		return config{}, errors.New("already connected to another server, run federia disconnect first")
 	}
 	return settings, err
@@ -364,6 +369,7 @@ func pair(server string, clients []string) error {
 	if err := savePending(server, clients, agents, approval.Name()); err != nil {
 		return err
 	}
+	revokePending(server)
 
 	// Claude Code and Codex add Federia and sign in with their own commands.
 	for _, a := range agents {
@@ -445,25 +451,145 @@ func savePending(server string, clients []string, agents []pairedAgent, approval
 	if err != nil {
 		return revoke(err)
 	}
+	if disconnectInProgress(before) {
+		return revoke(errChanged)
+	}
 	settings := config{Server: server, Path: os.Getenv("PATH"), PendingMCP: []string{}}
+	current := make([]agent, 0, len(agents))
+	for _, a := range agents {
+		current = append(current, agent{a.Provider, a.Token})
+	}
+	queueRevoke := func(a agent) {
+		if !slices.Contains(current, a) && !slices.Contains(settings.PendingRevoke, a) {
+			settings.PendingRevoke = append(settings.PendingRevoke, a)
+		}
+	}
+	for _, a := range before.PendingRevoke {
+		queueRevoke(a)
+	}
 	if before.Server == server { // keep the agent that you connected earlier
 		replaced := func(a agent) bool { return slices.Contains(clients, a.Client) }
 		settings.PendingMCP = append(settings.PendingMCP, before.PendingMCP...)
 		for _, a := range before.Agents {
 			if replaced(a) {
 				settings.PendingMCP = append(settings.PendingMCP, a.Client)
+				queueRevoke(a)
+			}
+		}
+		for _, a := range before.PendingSetup {
+			if replaced(a) {
+				queueRevoke(a)
 			}
 		}
 		settings.Agents = slices.DeleteFunc(before.Agents, replaced)
 		settings.PendingSetup = slices.DeleteFunc(before.PendingSetup, replaced)
 	}
-	for _, a := range agents {
-		settings.PendingSetup = append(settings.PendingSetup, agent{a.Provider, a.Token})
-	}
+	settings.PendingSetup = append(settings.PendingSetup, current...)
 	if err := saveConfigAtomic(settings); err != nil {
 		return revoke(err)
 	}
 	return restartAfterSave(settings)
+}
+
+func uniqueAgents(agents []agent) []agent {
+	var unique []agent
+	for _, a := range agents {
+		if !slices.Contains(unique, a) {
+			unique = append(unique, a)
+		}
+	}
+	return unique
+}
+
+func revokePending(server string) {
+	settings, _, err := loadStrict()
+	if err != nil || settings.Server != server {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for i, a := range uniqueAgents(settings.PendingRevoke) {
+		if i == 32 || ctx.Err() != nil {
+			return
+		}
+		if _, known := apps[a.Client]; !known || !bridgeToken.MatchString(a.Token) {
+			continue
+		}
+		if revokeConnectionContext(ctx, server, a) != nil {
+			continue
+		}
+		lock, err := lockSettings()
+		if err != nil {
+			continue
+		}
+		current, _, err := loadStrict()
+		index := slices.Index(current.PendingRevoke, a)
+		if err == nil && current.Server == server && index >= 0 {
+			current.PendingRevoke = slices.Delete(current.PendingRevoke, index, index+1)
+			_ = saveConfigAtomic(current)
+		}
+		_ = lock.Close()
+	}
+}
+
+func disconnectMarker() string { return folder() + ".disconnect" }
+
+func disconnectInProgress(settings config) bool {
+	if settings.Disconnecting {
+		return true
+	}
+	_, err := os.Lstat(disconnectMarker())
+	return err == nil || !os.IsNotExist(err)
+}
+
+func loadDisconnectMarker() (config, []byte, error) {
+	name := disconnectMarker()
+	info, err := os.Lstat(name)
+	if err != nil {
+		return config{}, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return config{}, nil, errors.New("expected a regular disconnect marker")
+	}
+	data, err := readCheckedConfig(name, info)
+	if err != nil {
+		return config{}, nil, err
+	}
+	var settings config
+	if err := json.Unmarshal(data, &settings); err != nil || !settings.Disconnecting {
+		return config{}, nil, errors.New("invalid disconnect marker")
+	}
+	return settings, data, nil
+}
+
+func saveDisconnectMarker(settings config) ([]byte, error) {
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(filepath.Dir(folder()), ".federia-disconnect-*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(file.Name())
+	if err = file.Chmod(0600); err == nil {
+		_, err = file.Write(data)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err != nil {
+		return nil, err
+	} else if closeErr != nil {
+		return nil, closeErr
+	}
+	rename := func() error { return os.Rename(file.Name(), disconnectMarker()) }
+	if runtime.GOOS == "windows" {
+		err = replaceOnWindows(rename)
+	} else {
+		err = rename()
+	}
+	return data, err
 }
 
 // Do not replace a client entry if sign-in outlasted disconnect.
@@ -474,7 +600,7 @@ func prepareMCP(server string, pending agent) error {
 	}
 	defer lock.Close()
 	settings, _, err := loadStrict()
-	if err != nil || settings.Server != server || !slices.Contains(settings.PendingSetup, pending) {
+	if err != nil || disconnectInProgress(settings) || settings.Server != server || !slices.Contains(settings.PendingSetup, pending) {
 		return errChanged
 	}
 	_ = removeServer(pending.Client, engine(pending.Client)) // an earlier connect, if any
@@ -490,7 +616,7 @@ func rememberMCP(server string, pending agent) error {
 	}
 	defer lock.Close()
 	settings, _, err := loadStrict()
-	if err != nil || settings.Server != server || !slices.Contains(settings.PendingSetup, pending) {
+	if err != nil || disconnectInProgress(settings) || settings.Server != server || !slices.Contains(settings.PendingSetup, pending) {
 		return errChanged
 	}
 	if slices.Contains(settings.PendingMCP, pending.Client) {
@@ -512,7 +638,7 @@ func activateAgent(server string, ready agent) error {
 		return err
 	}
 	index := slices.Index(settings.PendingSetup, ready)
-	if settings.Server != server || index < 0 {
+	if disconnectInProgress(settings) || settings.Server != server || index < 0 {
 		return errChanged
 	}
 	settings.PendingSetup = slices.Delete(settings.PendingSetup, index, index+1)
@@ -552,7 +678,12 @@ var bridgeToken = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 func revokeConnection(server string, a agent) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := callContext(ctx, server, a.Token, "DELETE", "connection", nil, nil); err != nil {
+	return revokeConnectionContext(ctx, server, a)
+}
+
+func revokeConnectionContext(ctx context.Context, server string, a agent) error {
+	err := callContext(ctx, server, a.Token, "DELETE", "connection", nil, nil)
+	if err != nil && !errors.Is(err, errRefused) {
 		return fmt.Errorf("server revocation was not confirmed for %s. Check Agents in Federia", apps[a.Client].agent)
 	}
 	return nil
@@ -573,7 +704,7 @@ func cleanupLateMCP(approval, name string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	for _, a := range slices.Concat(settings.Agents, settings.PendingSetup) {
+	for _, a := range slices.Concat(settings.Agents, settings.PendingSetup, settings.PendingRevoke) {
 		if a.Client == name {
 			return nil
 		}
@@ -595,14 +726,39 @@ func logoutMCP(name, path string) error {
 }
 
 func disconnect() error {
+	cleanupLock, err := tryLock(disconnectMarker() + ".lock")
+	if err != nil {
+		return err
+	}
+	defer cleanupLock.Close()
+	fmt.Println("Existing conversations stay open and may keep working. Stop them in Claude Code or Codex if needed.")
 	lock, err := lockSettings()
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	fmt.Println("Existing conversations stay open and may keep working. Stop them in Claude Code or Codex if needed.")
-	settings, _, readErr := loadStrict()
-	connections := slices.Concat(settings.Agents, settings.PendingSetup)
+	settings, saved, readErr := loadStrict()
+	recovered := false
+	if marker, data, markerErr := loadDisconnectMarker(); markerErr == nil {
+		settings, saved, readErr = marker, data, nil
+		recovered = true
+	}
+	marked := recovered
+	if !recovered {
+		settings.Disconnecting = true
+		data, markErr := json.MarshalIndent(settings, "", "  ")
+		if markErr == nil {
+			markErr = saveConfigAtomic(settings)
+		}
+		if markErr == nil {
+			saved, marked = data, true
+		} else if readErr == nil {
+			_ = lock.Close()
+			return fmt.Errorf("could not mark the connection for disconnect: %w", markErr)
+		}
+	}
+	_ = lock.Close()
+
+	connections := uniqueAgents(slices.Concat(settings.Agents, settings.PendingSetup, settings.PendingRevoke))
 	var problems []error
 	// Resolve only the clients in this installation. A repeated disconnect must not remove an unrelated MCP entry.
 	type installation struct {
@@ -611,7 +767,7 @@ func disconnect() error {
 	}
 	var installed []installation
 	origin, err := url.Parse(settings.Server)
-	if readErr != nil || len(connections) == 0 || len(connections) > len(apps) || err != nil || origin.Hostname() == "" || settings.Server != origin.Scheme+"://"+origin.Host ||
+	if readErr != nil || len(connections) == 0 || err != nil || origin.Hostname() == "" || settings.Server != origin.Scheme+"://"+origin.Host ||
 		(origin.Scheme != "https" && !(origin.Scheme == "http" && origin.Hostname() == "127.0.0.1")) {
 		problems = append(problems, errors.New("missing or invalid local connection record. Server revocation was not attempted. Check Agents in Federia and your clients' MCP settings"))
 		connections = nil
@@ -631,21 +787,72 @@ func disconnect() error {
 			problems = append(problems, err)
 		}
 	}
-	if err := forget(); err != nil {
-		problems = append(problems, fmt.Errorf("could not remove local files: %w", err))
+
+	cleanupMCP := false
+	lock, lockErr := lockSettings()
+	if lockErr != nil {
+		problems = append(problems, lockErr)
 	} else {
-		fmt.Println("Local connection settings cleared. Active task folders may remain until a later run after the sessions close.")
-	}
-	for _, a := range installed {
-		if !slices.Contains(settings.Agents, a.agent) && !slices.Contains(settings.PendingMCP, a.Client) {
-			// Older pending records did not say whether an entry had been installed.
-			if settings.PendingMCP == nil {
-				problems = append(problems, fmt.Errorf("incomplete setup record. Check the Federia MCP entry in %s", apps[a.Client].agent))
-			}
-			continue
+		current, currentBytes, currentErr := loadStrict()
+		same := marked && currentErr == nil && current.Disconnecting && bytes.Equal(currentBytes, saved)
+		if recovered && os.IsNotExist(currentErr) {
+			same = true
 		}
-		if err := logoutMCP(a.Client, a.program); err != nil {
+		if !marked && readErr != nil {
+			same = true
+		}
+		if !same {
+			problems = append(problems, errChanged)
+			if currentErr == nil && !current.Disconnecting {
+				_ = os.Remove(disconnectMarker())
+			}
+		} else {
+			markerReady := recovered
+			if !recovered {
+				_, markerErr := saveDisconnectMarker(settings)
+				if markerErr != nil {
+					problems = append(problems, fmt.Errorf("could not preserve disconnect cleanup state: %w", markerErr))
+				} else {
+					markerReady = true
+				}
+			}
+			if markerReady {
+				cleanupMCP = true
+				if err := forget(); err != nil {
+					problems = append(problems, fmt.Errorf("could not remove local files: %w", err))
+				} else {
+					fmt.Println("Local connection settings cleared. Active task folders may remain until a later run after the sessions close.")
+				}
+			}
+		}
+		_ = lock.Close()
+	}
+	if cleanupMCP {
+		loggedOut := map[string]bool{}
+		for _, a := range installed {
+			if loggedOut[a.Client] {
+				continue
+			}
+			loggedOut[a.Client] = true
+			if !slices.Contains(settings.Agents, a.agent) && !slices.Contains(settings.PendingMCP, a.Client) {
+				// Older pending records did not say whether an entry had been installed.
+				if settings.PendingMCP == nil {
+					problems = append(problems, fmt.Errorf("incomplete setup record. Check the Federia MCP entry in %s", apps[a.Client].agent))
+				}
+				continue
+			}
+			if err := logoutMCP(a.Client, a.program); err != nil {
+				problems = append(problems, err)
+			}
+		}
+		lock, err := lockSettings()
+		if err != nil {
 			problems = append(problems, err)
+		} else {
+			if err := os.Remove(disconnectMarker()); err != nil && !os.IsNotExist(err) {
+				problems = append(problems, fmt.Errorf("could not clear disconnect cleanup state: %w", err))
+			}
+			_ = lock.Close()
 		}
 	}
 	if len(problems) > 0 {

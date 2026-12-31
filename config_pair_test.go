@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -284,7 +285,302 @@ fi
 	}
 }
 
-func TestActivationWaitsForDisconnect(t *testing.T) {
+type pairStoredConfig struct {
+	Server        string   `json:"server"`
+	Agents        []agent  `json:"agents"`
+	PendingSetup  []agent  `json:"pending_setup,omitempty"`
+	PendingRevoke []agent  `json:"pending_revoke,omitempty"`
+	PendingMCP    []string `json:"pending_mcp"`
+	Disconnecting bool     `json:"disconnecting,omitempty"`
+}
+
+func savePairStoredConfig(t *testing.T, settings pairStoredConfig) {
+	t.Helper()
+	data, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(folder("config.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadPairStoredConfig(t *testing.T) pairStoredConfig {
+	t.Helper()
+	data, err := os.ReadFile(folder("config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings pairStoredConfig
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	return settings
+}
+
+func TestPairPendingRevokeConfigRoundTrip(t *testing.T) {
+	tempHome(t)
+	want := pairStoredConfig{
+		Server:        "https://federia.example",
+		PendingRevoke: []agent{{"claude", "old"}, {"codex", "older"}},
+		Disconnecting: true,
+	}
+	savePairStoredConfig(t, want)
+	settings, _ := load()
+	if err := saveConfigAtomic(settings); err != nil {
+		t.Fatal(err)
+	}
+	got := loadPairStoredConfig(t)
+	if !slices.Equal(got.PendingRevoke, want.PendingRevoke) {
+		t.Errorf("pending revocation changed during config round trip: %v", got.PendingRevoke)
+	}
+	if !got.Disconnecting {
+		t.Error("disconnect marker was lost during config round trip")
+	}
+}
+
+func TestPairSavePendingRetainsSupersededConnections(t *testing.T) {
+	tempHome(t)
+	const server = "https://federia.example"
+	savePairStoredConfig(t, pairStoredConfig{
+		Server:        server,
+		Agents:        []agent{{"claude", "old-active"}, {"codex", "keep"}},
+		PendingSetup:  []agent{{"claude", "old-pending"}, {"claude", "old-active"}},
+		PendingRevoke: []agent{{"codex", "historic"}, {"claude", "old-active"}},
+		PendingMCP:    []string{},
+	})
+	approval := folder(".approval-test")
+	if err := os.WriteFile(approval, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	newAgent := pairedAgent{Provider: "claude", Token: "new", Address: server + "/mcp/machine/new"}
+	if err := savePending(server, []string{"claude"}, []pairedAgent{newAgent}, approval); err != nil {
+		t.Fatal(err)
+	}
+	settings := loadPairStoredConfig(t)
+	if !slices.Equal(settings.Agents, []agent{{"codex", "keep"}}) {
+		t.Errorf("active agents: %v", settings.Agents)
+	}
+	if !slices.Equal(settings.PendingSetup, []agent{{"claude", "new"}}) {
+		t.Errorf("current setup: %v", settings.PendingSetup)
+	}
+	wantRevoke := []agent{{"codex", "historic"}, {"claude", "old-active"}, {"claude", "old-pending"}}
+	if !slices.Equal(settings.PendingRevoke, wantRevoke) {
+		t.Errorf("superseded connections: %v, want %v", settings.PendingRevoke, wantRevoke)
+	}
+}
+
+func TestPairDoesNotQueueReplacementToken(t *testing.T) {
+	tempHome(t)
+	const server = "https://federia.example"
+	savePairStoredConfig(t, pairStoredConfig{Server: server, Agents: []agent{{"claude", "same"}}})
+	approval := folder(".approval-test")
+	if err := os.WriteFile(approval, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	newAgent := pairedAgent{Provider: "claude", Token: "same", Address: server + "/mcp/machine/same"}
+	if err := savePending(server, []string{"claude"}, []pairedAgent{newAgent}, approval); err != nil {
+		t.Fatal(err)
+	}
+	settings := loadPairStoredConfig(t)
+	if len(settings.PendingRevoke) != 0 || !slices.Equal(settings.PendingSetup, []agent{{"claude", "same"}}) {
+		t.Errorf("replacement token entered revocation queue: %+v", settings)
+	}
+}
+
+func TestPairInterruptedRetryKeepsFailedRevocation(t *testing.T) {
+	tempHome(t)
+	bin := fakeAgents(t, "claude")
+	if err := os.WriteFile(filepath.Join(bin, "broken"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var polls, revoked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/bridge/mac-requests":
+			fmt.Fprint(w, `{"code":"ABC-234","secret":"test"}`)
+		case "/v1/bridge/mac-requests/poll":
+			token := fmt.Sprintf("token-%d", polls.Add(1))
+			fmt.Fprintf(w, `{"status":"connected","agents":[{"provider":"claude","token":%q,"mcp_url":"http://%s/mcp/machine/%s"}]}`, token, r.Host, token)
+		case "/v1/bridge/connection":
+			if r.Header.Get("Authorization") == "Bearer token-1" {
+				revoked.Add(1)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer server.Close()
+	for range 2 {
+		if err := pair(server.URL, []string{"claude"}); err == nil {
+			t.Fatal("expected interrupted client setup")
+		}
+	}
+	settings := loadPairStoredConfig(t)
+	if !slices.Equal(settings.PendingRevoke, []agent{{"claude", "token-1"}}) || !slices.Equal(settings.PendingSetup, []agent{{"claude", "token-2"}}) {
+		t.Errorf("retry lost revocation state: %+v", settings)
+	}
+	if revoked.Load() != 1 {
+		t.Errorf("superseded token revocation attempts: %d, want 1", revoked.Load())
+	}
+}
+
+func TestPairBestEffortRevocationStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusUnauthorized, http.StatusBadGateway, http.StatusOK} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			tempHome(t)
+			fakeAgents(t, "claude")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/bridge/mac-requests":
+					fmt.Fprint(w, `{"code":"ABC-234","secret":"test"}`)
+				case "/v1/bridge/mac-requests/poll":
+					fmt.Fprintf(w, `{"status":"connected","agents":[{"provider":"claude","token":"new","mcp_url":"http://%s/mcp/machine/new"}]}`, r.Host)
+				case "/v1/bridge/connection":
+					if r.Header.Get("Authorization") != "Bearer old" {
+						t.Error("revoked the replacement token")
+					}
+					w.WriteHeader(status)
+				}
+			}))
+			defer server.Close()
+			savePairStoredConfig(t, pairStoredConfig{Server: server.URL, Agents: []agent{{"claude", "old"}}})
+			if err := pair(server.URL, []string{"claude"}); err != nil {
+				t.Fatalf("best-effort revocation failed the connection: %v", err)
+			}
+			settings := loadPairStoredConfig(t)
+			retained := status == http.StatusBadGateway || status == http.StatusOK
+			if retained && !slices.Equal(settings.PendingRevoke, []agent{{"claude", "old"}}) {
+				t.Errorf("unconfirmed revocation was not retained: %+v", settings)
+			}
+			if !retained && len(settings.PendingRevoke) != 0 {
+				t.Errorf("confirmed revocation remains queued: %+v", settings)
+			}
+			if !slices.Equal(settings.Agents, []agent{{"claude", "new"}}) {
+				t.Errorf("replacement agent: %v", settings.Agents)
+			}
+		})
+	}
+}
+
+func TestPairRevokeConnectionStatus(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusUnauthorized, http.StatusBadGateway, http.StatusOK} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+			err := revokeConnection(server.URL, agent{"claude", "token"})
+			confirmed := status == http.StatusNoContent || status == http.StatusUnauthorized
+			if (err == nil) != confirmed {
+				t.Errorf("status %d produced %v", status, err)
+			}
+		})
+	}
+}
+
+func TestPairSetupRefusesDisconnectMarker(t *testing.T) {
+	tempHome(t)
+	fakeAgents(t, "claude")
+	const server = "https://federia.example"
+	ready := agent{"claude", "pending"}
+	savePairStoredConfig(t, pairStoredConfig{Server: server, PendingSetup: []agent{ready}, PendingMCP: []string{}, Disconnecting: true})
+	if err := prepareMCP(server, ready); !errors.Is(err, errChanged) {
+		t.Errorf("prepare during disconnect: %v", err)
+	}
+	if err := rememberMCP(server, ready); !errors.Is(err, errChanged) {
+		t.Errorf("remember during disconnect: %v", err)
+	}
+	if err := activateAgent(server, ready); !errors.Is(err, errChanged) {
+		t.Errorf("activation during disconnect: %v", err)
+	}
+	settings := loadPairStoredConfig(t)
+	if !slices.Equal(settings.PendingSetup, []agent{ready}) || len(settings.Agents) != 0 {
+		t.Errorf("setup changed during disconnect: %+v", settings)
+	}
+}
+
+func TestPairConcurrentConnectRevokesLoser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX agent stand-in")
+	}
+	tempHome(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("PAIR_ONCE", filepath.Join(bin, "once"))
+	t.Setenv("PAIR_BUSY", filepath.Join(bin, "busy"))
+	t.Setenv("PAIR_FINISH", filepath.Join(bin, "finish"))
+	script := `#!/bin/sh
+if [ "$1 $2" = "mcp login" ] && [ ! -e "$PAIR_ONCE" ]; then
+  : > "$PAIR_ONCE"
+  : > "$PAIR_BUSY"
+  while [ ! -e "$PAIR_FINISH" ]; do /bin/sleep 0.02; done
+fi
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var issued atomic.Int32
+	revoked := make(chan string, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/bridge/mac-requests":
+			fmt.Fprintf(w, `{"code":"ABC-234","secret":"%d"}`, issued.Add(1))
+		case "/v1/bridge/mac-requests/poll":
+			var request struct{ Secret string }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			token := "token-" + request.Secret
+			fmt.Fprintf(w, `{"status":"connected","agents":[{"provider":"claude","token":%q,"mcp_url":"http://%s/mcp/machine/%s"}]}`, token, r.Host, token)
+		case "/v1/bridge/connection":
+			revoked <- r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	first := make(chan error, 1)
+	go func() { first <- pair(server.URL, []string{"claude"}) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(os.Getenv("PAIR_BUSY")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(os.Getenv("PAIR_BUSY")); err != nil {
+		t.Fatal("first connection did not reach client login")
+	}
+	second := make(chan error, 1)
+	go func() { second <- pair(server.URL, []string{"claude"}) }()
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Errorf("second connection: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("second connection remained blocked")
+	}
+	if err := os.WriteFile(os.Getenv("PAIR_FINISH"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; err == nil {
+		t.Error("superseded connection completed activation")
+	}
+	settings := loadPairStoredConfig(t)
+	if !slices.Equal(settings.Agents, []agent{{"claude", "token-2"}}) || len(settings.PendingSetup) != 0 || len(settings.PendingRevoke) != 0 {
+		t.Errorf("concurrent connection state: %+v", settings)
+	}
+	counts := map[string]int{}
+	for len(revoked) > 0 {
+		counts[<-revoked]++
+	}
+	if counts["Bearer token-1"] != 1 || counts["Bearer token-2"] != 0 {
+		t.Errorf("revoked credentials: %v", counts)
+	}
+}
+
+func TestDisconnectRejectsActivationDuringRevocation(t *testing.T) {
 	tempHome(t)
 	fakeAgents(t) // empty PATH, including service managers
 	revoking, finish := make(chan struct{}), make(chan struct{})
@@ -310,15 +606,16 @@ func TestActivationWaitsForDisconnect(t *testing.T) {
 	go func() { attempt <- activateAgent(server.URL, ready) }()
 	select {
 	case err := <-attempt:
-		t.Errorf("activation raced with revocation: %v", err)
-		attempt = nil
-	case <-time.After(150 * time.Millisecond):
+		if !errors.Is(err, errChanged) {
+			t.Errorf("activation during revocation: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(finish)
+		<-stopped
+		t.Fatal("activation remained blocked on network revocation")
 	}
 	close(finish)
 	<-stopped
-	if attempt != nil && <-attempt == nil {
-		t.Fatal("activated disconnected credentials")
-	}
 	if _, err := os.Stat(folder("config.json")); !os.IsNotExist(err) {
 		t.Fatal("disconnected credentials remain")
 	}

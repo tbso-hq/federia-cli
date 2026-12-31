@@ -29,6 +29,8 @@ If one is missing, `connect` tells you what to install and which command to run 
 
 Enter the code printed by `connect` in your browser. Each agent can receive tasks once its sign-in and MCP setup succeed. If setup is interrupted, run `connect` again or use `disconnect` to revoke the saved credentials. Disconnect first if you need to switch to a different Federia server.
 
+Reconnecting an agent supersedes its previous connection. The CLI retains replaced active or unfinished credentials in `pending_revoke`, deduplicated by client and token, and makes a bounded best-effort revocation pass immediately after saving the replacement. A 204 response confirms revocation; a 401 response is accepted as already revoked. Network errors, 5xx responses and unexpected statuses, including 200, leave the credential saved for a later `disconnect`. A failed best-effort revocation does not fail an otherwise successful connection. `pending_revoke` is never used by `run`.
+
 To update, run the first line again. On macOS and Linux the installer restarts the connected background service. On Windows, sign out and back in to load the new version. If you run Federia in a terminal, stop it and start it again. You do not need to reconnect for an update.
 
 The installer compares the download with the checksum in the same release. For independent verification, follow [SECURITY.md](SECURITY.md).
@@ -41,9 +43,11 @@ Run `connect` from the installed location. The background service uses that exac
 | `federia run` | Waits for tasks in this terminal. Stop the background service first. Only one listener can run per user |
 | `federia disconnect` | Requests immediate revocation of wake and MCP access, clears local connection settings and signs the connected clients out of Federia. Existing conversations stay open |
 
-Save any task files you want to keep before disconnecting. The CLI asks the service manager to stop automatic startup, requests revocation for each saved connection, then removes its local credentials and log even if the server is unreachable. Tracked active task folders and folders held open on Windows stay until a later `run` after the sessions close. It asks Claude Code and Codex to log out of Federia before removing their Federia MCP entries. The CLI program, your app sign-ins and any old `~/Federia` files stay. Open conversations can continue working with other tools. Stop them in the app if needed.
+Save any task files you want to keep before disconnecting. The CLI asks the service manager to stop automatic startup, requests revocation for every unique current, unfinished or superseded connection, then removes its local credentials and log even if the server is unreachable. Tracked active task folders and folders held open on Windows stay until a later `run` after the sessions close. It asks each connected Claude Code and Codex client to log out of Federia once before removing its Federia MCP entry, even when that client has several historical tokens. The CLI program, your app sign-ins and any old `~/Federia` files stay. Open conversations can continue working with other tools. Stop them in the app if needed.
 
 Disconnect also cancels a connection still awaiting approval on this computer. If credentials arrive after cancellation, the CLI requests their revocation. Clients whose initial sign-in stopped before MCP setup keep their existing entries.
+
+A `disconnecting` marker prevents pairing setup and activation while cleanup is in progress. The temporary private `~/.federia.disconnect` record keeps the marked snapshot after local settings are removed and until client logout finishes. If disconnect is interrupted, run `federia disconnect` again: it retries the saved revocations, accepts 401 as already revoked, and finishes the remaining local and MCP cleanup.
 
 If a step fails or the local connection record is missing or damaged, the command exits with an error. Check Agents in Federia to revoke any remaining access and check the MCP settings in each client. Without a local record, the CLI leaves client entries alone. If `~/.federia` is a symbolic link, the CLI leaves it and its target untouched.
 
@@ -76,7 +80,7 @@ It talks to one address, the Federia server you connected, and to nothing else. 
 | Versions of this program and of the agent, and the system, such as `darwin/arm64` | When it starts, and after a failure |
 | "Tell me when a task arrives", with a token | One request per agent stays open, and is renewed every 5 minutes. Nothing connects to your computer from outside |
 | "Received", then "started", "started but not shown" or a reason from the list below | For each task |
-| A revocation request per saved token | When you run `federia disconnect` or new credentials cannot be saved |
+| A revocation request per saved token | When you run `federia disconnect`, replace a connection, or new credentials cannot be saved |
 
 When an agent does not start, Federia receives one of these words, to tell you what to do: `not_installed`, `signed_out`, `app_failed`, `timed_out`, `open_failed`. That is the whole list.
 
@@ -84,8 +88,8 @@ This program never sends prompts, answers, file names, paths or error messages. 
 
 ## What it changes on your computer
 
-- `~/.federia.lock`: an empty file that keeps pairing and disconnection from overwriting one another. It can stay after disconnect.
-- `~/.federia/`: its settings and its log. `config.json` holds one token per agent and is readable by you only.
+- `~/.federia.lock`: an empty file that protects short pairing and disconnection updates. It can stay after disconnect. During client cleanup, `~/.federia.disconnect` privately retains the disconnect snapshot until a rerun can finish it.
+- `~/.federia/`: its settings and its log. `config.json` holds current tokens and any superseded tokens awaiting revocation, and is readable by you only.
 - `~/.federia/claude-wakes/` and `~/.federia/codex-wakes/` hold empty files for the local counters.
 - `~/.federia/tasks/`: temporary working folders, including a separate one for the Claude connection check. Claude Code uses user settings and skips project and local settings. At startup, `run` deletes folders for Claude processes it can confirm have ended. Other folders, including Codex conversations, stay until `disconnect`. If a tracked Claude session is still running or Windows holds a folder open, cleanup waits until a later `run` after the session ends. Save files you want to keep elsewhere before ending a session.
 - One entry that starts `federia run` at login, for your user only: a LaunchAgent on macOS, a user service on Linux, a `Run` registry value on Windows.
