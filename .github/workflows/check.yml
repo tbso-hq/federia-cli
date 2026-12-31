@@ -40,8 +40,8 @@ jobs:
         if: runner.os == 'Linux'
       - run: ruby .github/check-release.rb
         if: runner.os == 'Linux'
-      - run: go vet .
-      - run: go test -race .
+      - run: go vet ./...
+      - run: go test -race ./...
       # The rest does what a user does: install a build with the real script, connect, wake an agent, disconnect.
       - name: Build and record the binary manifest
         id: build
@@ -72,7 +72,7 @@ jobs:
         run: |
           sudo loginctl enable-linger "$USER"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-      - run: go test -v -count=1 -run EndToEnd .
+      - run: go test -v -count=1 -run EndToEnd ./cmd/federia
 
   compare:
     needs: check

@@ -21,13 +21,16 @@ func TestBuildScript(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"build.sh", ".gitignore", "install.sh", "install.ps1", "go.mod"} {
-		data, err := os.ReadFile(name)
+		data, err := os.ReadFile(filepath.Join("..", "..", name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		write(name, string(data))
 	}
-	write("main.go", "package main\nfunc main() {}\n")
+	if err := os.MkdirAll(filepath.Join(dir, "cmd", "federia"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write("cmd/federia/main.go", "package main\nfunc main() {}\n")
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(args[0], args[1:]...)
 		cmd.Dir = dir
