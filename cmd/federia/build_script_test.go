@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,9 +78,14 @@ func TestBuildScript(t *testing.T) {
 		if version == "--snapshot" {
 			version = "unreleased"
 		}
+		sums, err := os.ReadFile(filepath.Join(dir, "dist", "SHA256SUMS"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin := fmt.Sprintf("%x", sha256.Sum256(sums))
 		for _, name := range []string{"install.sh", "install.ps1"} {
 			data, err := os.ReadFile(filepath.Join(dir, "dist", name))
-			if err != nil || !strings.Contains(string(data), version) {
+			if err != nil || !strings.Contains(string(data), version) || !strings.Contains(string(data), pin) {
 				t.Fatalf("%s: missing %s (%v)", name, version, err)
 			}
 		}

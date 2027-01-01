@@ -24,8 +24,13 @@ trap 'rm -rf "$folder"' EXIT
 cd "$folder"
 curl --proto '=https' --proto-redir '=https' -fsSLO "$release/$file"
 curl --proto '=https' --proto-redir '=https' -fsSLO "$release/SHA256SUMS"
+verify() {
+  if command -v sha256sum > /dev/null; then sha256sum -c "$1"; else shasum -a 256 -c "$1"; fi
+}
+printf '%s  SHA256SUMS\n' 'SUMS_SHA256' > manifest
+verify manifest
 grep " $file\$" SHA256SUMS > expected
-if command -v sha256sum > /dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
+verify expected
 
 chmod 755 "$file"
 mv -f "$file" "$HOME/.local/bin/federia"

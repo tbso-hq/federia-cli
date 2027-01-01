@@ -37,7 +37,12 @@ for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/arm64 wi
     exit 1
   fi
 done
-sed "s/^version=unreleased.*/version=$version/" install.sh > dist/install.sh
-sed "s/^\$version = 'unreleased'.*/\$version = '$version'/" install.ps1 > dist/install.ps1
-cd dist
-{ sha256sum federia-* 2> /dev/null || shasum -a 256 federia-*; } | sed 's/ \*/  /' > SHA256SUMS # Windows adds a star
+(
+  cd dist
+  { sha256sum federia-* 2> /dev/null || shasum -a 256 federia-*; } | sed 's/ \*/  /' > SHA256SUMS # Windows adds a star
+)
+digest=$(sha256sum dist/SHA256SUMS 2>/dev/null || shasum -a 256 dist/SHA256SUMS)
+pin=$(printf '%s\n' "$digest" | cut -d ' ' -f 1)
+printf '%s\n' "$pin" | grep -Eq '^[0-9a-f]{64}$'
+sed "s/^version=unreleased.*/version=$version/; s/SUMS_SHA256/$pin/" install.sh > dist/install.sh
+sed "s/^\$version = 'unreleased'.*/\$version = '$version'/; s/SUMS_SHA256/$pin/" install.ps1 > dist/install.ps1
