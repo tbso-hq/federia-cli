@@ -14,7 +14,15 @@ $download = "$program.new"
 
 New-Item -ItemType Directory -Force $folder | Out-Null
 Invoke-WebRequest -UseBasicParsing "$release/$file" -OutFile $download
-$sums = (New-Object Net.WebClient).DownloadString("$release/SHA256SUMS")
+$bytes = (New-Object Net.WebClient).DownloadData("$release/SHA256SUMS")
+$sha = [Security.Cryptography.SHA256]::Create()
+try { $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
+finally { $sha.Dispose() }
+if ($digest -ne 'SUMS_SHA256') {
+  Remove-Item $download
+  throw 'The checksum manifest does not match its SHA-256.'
+}
+$sums = [Text.Encoding]::ASCII.GetString($bytes)
 $expected = (($sums -split "`n") -match " $([regex]::Escape($file))$" -split ' ')[0]
 if (-not $expected -or (Get-FileHash $download -Algorithm SHA256).Hash -ne $expected) {
   Remove-Item $download
