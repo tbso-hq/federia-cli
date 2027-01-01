@@ -62,18 +62,16 @@ func TestWindowsUpdate(t *testing.T) {
 	var valid, altered atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/SHA256SUMS" {
-			hash := sha256.Sum256([]byte("invalid"))
+			hash := sha256.Sum256([]byte(update))
 			if altered.Load() {
 				hash = sha256.Sum256([]byte("other"))
-			} else if valid.Load() {
-				hash = sha256.Sum256([]byte(update))
 			}
 			for _, arch := range []string{"amd64", "arm64"} {
 				fmt.Fprintf(w, "%x  federia-windows-%s.exe\n", hash, arch)
 			}
 			return
 		}
-		if altered.Load() {
+		if !valid.Load() {
 			fmt.Fprint(w, "other")
 			return
 		}
@@ -96,14 +94,14 @@ func TestWindowsUpdate(t *testing.T) {
 		out, err := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script).CombinedOutput()
 		return string(out), err
 	}
-	if out, err := run(); err == nil || !strings.Contains(out, "SHA-256") {
+	if out, err := run(); err == nil || !strings.Contains(out, "download does not match") {
 		t.Fatalf("checksum failure: %v %s", err, out)
 	}
 	if data, err := os.ReadFile(program); err != nil || sha256.Sum256(data) != sha256.Sum256(old) {
 		t.Fatal("failed download replaced the installed program")
 	}
 	altered.Store(true)
-	if out, err := run(); err == nil || !strings.Contains(out, "SHA-256") {
+	if out, err := run(); err == nil || !strings.Contains(out, "manifest does not match") {
 		t.Fatalf("accepted replacement manifest: %v %s", err, out)
 	}
 	if data, err := os.ReadFile(program); err != nil || sha256.Sum256(data) != sha256.Sum256(old) {
